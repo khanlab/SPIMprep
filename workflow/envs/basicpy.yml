@@ -1,17 +1,13 @@
 name: basicpy
 channels:
-  - defaults
+  - conda-forge
 dependencies:
   - pip
   - python=3.12
   - pip:
-    - basicpy==1.2.0
-    - jax==0.4.23
-    - jaxlib==0.4.23
-    - zarr
+    - --extra-index-url https://download.pytorch.org/whl/cu128
+    - basicpy==2.0.0
+    - torch
+    - zarr>=3
     - dask
     - scikit-image
-
-
-
-

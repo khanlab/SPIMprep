@@ -15,6 +15,8 @@ rule fit_basic_flatfield_corr:
         channel=lambda wildcards: get_stains(wildcards).index(wildcards.stain),
         max_n_images=config["basic_flatfield_corr"]["max_n_images"],
         basic_opts=config["basic_flatfield_corr"]["fitting_opts"],
+        device=config["basic_flatfield_corr"].get("device", "auto"),
+        downsample=config["basic_flatfield_corr"].get("downsample", 4),
     output:
         model_dir=temp(
             directory(
@@ -32,7 +34,8 @@ rule fit_basic_flatfield_corr:
     resources:
         runtime=90,
         mem_mb=64000,
-    threads: 8
+        gpu=1 if config["basic_flatfield_corr"].get("device", "auto") != "cpu" else 0,
+    threads: 16
     benchmark:
         bids(
             root="benchmarks",
@@ -81,7 +84,7 @@ rule apply_basic_flatfield_corr:
             allow_missing=True,
         ),
     params:
-        out_chunks=[256, 256, 256],
+        out_chunks=config["basic_flatfield_corr"].get("out_chunks", [256, 256, 256]),
     output:
         zarr=temp(
             directory(

@@ -373,3 +373,68 @@ rule concat_tiles:
         None
     script:
         "../scripts/concat_tiles.py"
+
+
+rule blaze_tif_to_zarr:
+    """ fast parallel import of Blaze OME-TIFF z-stacks (one file per tile
+    and channel) into a (tiles,channels,z,y,x) zarr, using direct slab reads
+    (see workflow/lib/blaze_tif.py). Alternative to bioformats_to_zarr +
+    concat_tiles; selected with import_blaze.use_fast_reader"""
+    input:
+        metadata_json=rules.copy_blaze_metadata.output.metadata_json,
+    params:
+        ome_dir=get_input_sample,
+        intensity_rescaling=config["import_blaze"]["intensity_rescaling"],
+        z_slab=config["import_blaze"].get("z_slab", 32),
+    output:
+        zarr=temp(
+            directory(
+                bids(
+                    root=work,
+                    subject="{subject}",
+                    datatype="micr",
+                    sample="{sample}",
+                    acq="{acq}",
+                    desc="raw",
+                    suffix="SPIM.zarr",
+                )
+            )
+        ),
+    benchmark:
+        bids(
+            root="benchmarks",
+            datatype="blaze_tif_to_zarr",
+            subject="{subject}",
+            sample="{sample}",
+            acq="{acq}",
+            suffix="benchmark.tsv",
+        )
+    log:
+        bids(
+            root="logs",
+            datatype="blaze_tif_to_zarr",
+            subject="{subject}",
+            sample="{sample}",
+            acq="{acq}",
+            suffix="log.txt",
+        ),
+    threads: config["import_blaze"].get("threads", 64)  # I/O bound; many concurrent NFS streams
+    resources:
+        mem_mb=64000,
+        runtime=240,
+        disk_mb=1000000,
+    group:
+        "preproc"
+    container:
+        None
+    script:
+        "../scripts/blaze_tif_to_zarr.py"
+
+
+if config["import_blaze"].get("use_fast_reader", True):
+
+    ruleorder: blaze_tif_to_zarr > concat_tiles
+
+else:
+
+    ruleorder: concat_tiles > blaze_tif_to_zarr

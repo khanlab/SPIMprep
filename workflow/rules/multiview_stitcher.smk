@@ -17,6 +17,9 @@ rule mvstitcher_registration:
         registration_opts=config["multiview_stitcher"]["registration"],
         fusion_opts=config["multiview_stitcher"]["fusion"],
         reg_channel_index=1,  #later can make this a parameter chosen based on stains
+        n_parallel_pairwise_regs=config["multiview_stitcher"].get(
+            "n_parallel_pairwise_regs", 8
+        ),
         uri=get_output_ome_zarr_uri(),
         storage_provider_settings=workflow.storage_provider_settings,
     output:
@@ -172,10 +175,11 @@ rule mvstitcher_fusion:
             acq="{acq}",
             suffix="log.txt",
         ),
-    threads: 128
+    threads: config["total_cores"]
     resources:
         mem_mb=config["total_mem_mb"],
         runtime=480,
+        gpu=1 if config["multiview_stitcher"]["fusion"].get("backend") == "cupy" else 0,
     group:
         "preproc"
     container:
