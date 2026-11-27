@@ -50,8 +50,8 @@ multiview_stitcher:
   n_parallel_pairwise_regs: 8
   fusion:
     backend: cupy # cupy (GPU, needs multiview-stitcher[gpu-cuda12]) or numpy (CPU)
-    n_workers: 8 # number of output blocks fused concurrently
-    pool: threads # threads or processes
+    n_workers: 32 # number of output blocks fused concurrently (cupy: ~0.5GB GPU mem each; 64 OOMs on 46GB L40S)
+    pool: processes # processes or threads (threads do not scale: zarr-python 3 I/O is serialised per process)
     output_chunksize: 
       t: 1
       c: 1

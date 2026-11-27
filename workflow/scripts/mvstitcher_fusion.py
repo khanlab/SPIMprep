@@ -3,11 +3,12 @@ an OME-Zarr (with pyramid).
 
 Fusion runs on the GPU with fusion_opts.backend='cupy' (multiview-stitcher
 >= 0.1.64 with the gpu-cuda12 extra), or on the CPU with 'numpy'. Output blocks
-are processed in batches by a pool of workers (threads by default; each block
+are processed in batches by a pool of workers (processes by default; each block
 reads its input region, resamples, blends and writes its own zarr chunk(s)).
 """
 
 import json
+import multiprocessing as mp
 import os
 import sys
 import time
@@ -22,7 +23,7 @@ from multiview_stitcher import spatial_image_utils as si_utils
 fusion_opts = dict(snakemake.params.fusion_opts)
 backend = fusion_opts.get("backend", "numpy")
 n_workers = int(fusion_opts.get("n_workers", snakemake.threads))
-pool_type = fusion_opts.get("pool", "threads")
+pool_type = fusion_opts.get("pool", "processes")
 chunk = fusion_opts.get("output_chunksize", {"z": 256, "y": 256, "x": 256})
 output_chunksize = {d: int(chunk[d]) for d in ("z", "y", "x")}
 
@@ -87,8 +88,11 @@ print("output_stack_properties", output_stack_properties)
 
 
 def batch_func(func, block_ids):
-    Pool = ThreadPoolExecutor if pool_type == "threads" else ProcessPoolExecutor
-    with Pool(n_workers) as ex:
+    if pool_type == "threads":
+        ex = ThreadPoolExecutor(n_workers)
+    else:
+        ex = ProcessPoolExecutor(n_workers, mp_context=mp.get_context("fork"))
+    with ex:
         list(ex.map(func, block_ids))
 
 
