@@ -8,6 +8,8 @@ reads its input region, resamples, blends and writes its own zarr chunk(s)).
 """
 
 import json
+import os
+import sys
 import time
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 
@@ -25,6 +27,10 @@ chunk = fusion_opts.get("output_chunksize", {"z": 256, "y": 256, "x": 256})
 output_chunksize = {d: int(chunk[d]) for d in ("z", "y", "x")}
 
 if backend == "cupy":
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+    from lib.gpu_utils import preload_pip_cuda_libs
+
+    preload_pip_cuda_libs()
     try:
         import cupy  # noqa: F401
     except ImportError:
