@@ -38,10 +38,8 @@ basic_flatfield_corr:
   downsample: 4 # block-average sampled planes by this factor before fitting
   out_chunks: [256, 256, 256] # zyx chunks of flatfield-corrected zarr (used as input for fusion)
   fitting_opts:
-    get_darkfield: True
+    get_darkfield: False # BaSiCPy 2: darkfield estimation diverged to NaN on this data (falls back automatically if True)
     smoothness_flatfield: 1.0
-    smoothness_darkfield: 1.0
-    sparse_cost_darkfield: 0.01
 
 multiview_stitcher:
   registration:

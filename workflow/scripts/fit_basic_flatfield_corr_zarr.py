@@ -1,14 +1,15 @@
 """Fit a BaSiC (BaSiCPy >= 2, PyTorch backend) flatfield/darkfield model for one
 channel, from a random sample of z-planes across all tiles.
 
-Planes are read in parallel with a thread pool (one zarr chunk per plane) and
+Planes are read in parallel with a process pool (one zarr chunk per plane) and
 block-averaged on the CPU before being handed to BaSiC, which runs on the GPU
 when available (params.device: 'cuda', 'cpu' or 'auto').
 """
 
 import json
 import time
-from concurrent.futures import ThreadPoolExecutor
+import multiprocessing as mp
+from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
 import torch
@@ -38,20 +39,29 @@ if len(all_idx) > max_n_images:
 
 def load(tz):
     t, z = tz
-    im = arr[t, channel, z].astype(np.float32)
+    im = zarr.open_array(in_zarr, mode="r")[t, channel, z].astype(np.float32)
     return block_reduce(im, (prefactor, prefactor), np.mean)
 
 
 t0 = time.time()
-with ThreadPoolExecutor(snakemake.threads) as ex:
-    images = np.stack(list(ex.map(load, all_idx)))
+with ProcessPoolExecutor(snakemake.threads, mp_context=mp.get_context("fork")) as ex:
+    images = np.stack(list(ex.map(load, all_idx, chunksize=16)))
 print(f"loaded {images.shape} sample in {time.time()-t0:.1f}s")
 
-basic = BaSiC(device=device, **snakemake.params.basic_opts)
+basic_opts = dict(snakemake.params.basic_opts)
+basic = BaSiC(device=device, **basic_opts)
 
 print(f"fitting BaSiC on {device}...")
 t0 = time.time()
 basic.fit(images)
+if not np.all(np.isfinite(basic.flatfield)) and basic_opts.get("get_darkfield"):
+    # darkfield estimation can diverge (NaN) in BaSiCPy 2 -- refit without it
+    print("WARNING: BaSiC fit gave non-finite flatfield, refitting without darkfield")
+    basic_opts["get_darkfield"] = False
+    basic = BaSiC(device=device, **basic_opts)
+    basic.fit(images)
+if not np.all(np.isfinite(basic.flatfield)):
+    raise RuntimeError("BaSiC fit produced non-finite flatfield")
 fit_time = time.time() - t0
 print(f"fitting BaSiC...done in {fit_time:.1f}s")
 

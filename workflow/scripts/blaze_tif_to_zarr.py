@@ -4,7 +4,9 @@ zarr array with shape (tiles, channels, z, y, x).
 Uses lib.blaze_tif.BlazeTiff, which avoids tifffile's IFD-chain walk and reads
 z-slabs with one large sequential read. Work items are (tile, channel, z-slab)
 and are processed by a thread pool, interleaved across files so that many NFS
-streams are in flight at once. Output chunks are single z-planes (as expected
+streams are in flight at once. Workers are processes (not threads): zarr-python 3
+serialises chunk encoding/IO through one event loop per process, so threads
+do not scale for writes (~0.3 GB/s), while processes do (~12x). Output chunks are single z-planes (as expected
 by the BaSiC fitting, which samples random planes); the flatfield-apply step
 rechunks to 3D blocks for fusion.
 """
@@ -13,7 +15,8 @@ import json
 import os
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+import multiprocessing as mp
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 
 import numpy as np
 import zarr
@@ -64,12 +67,19 @@ out = zarr.create_array(
 print(out)
 
 
+out_path = snakemake.output.zarr
+_out = None
+
+
 def process(i_tile, ic, z0):
+    global _out
+    if _out is None:  # open once per worker process
+        _out = zarr.open_array(out_path, mode="r+")
     z1 = min(z0 + z_slab, nz)
     data = readers[(chunks[i_tile], ic)].read(z0, z1)
     if rescale != 1.0:
         data = (data * np.float32(rescale)).astype(np.uint16)
-    out[i_tile, ic, z0:z1] = data
+    _out[i_tile, ic, z0:z1] = data
     return data.nbytes
 
 
@@ -82,7 +92,7 @@ tasks = [
 ]
 total = 0
 t0 = time.time()
-with ThreadPoolExecutor(n_threads) as ex:
+with ProcessPoolExecutor(n_threads, mp_context=mp.get_context("fork")) as ex:
     futs = [ex.submit(process, *t) for t in tasks]
     for i, f in enumerate(as_completed(futs)):
         total += f.result()

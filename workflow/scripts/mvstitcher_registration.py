@@ -87,7 +87,11 @@ background_threshold = get_background_threshold(tile_means)
 print(f"background threshold: {background_threshold}")
 
 # Determine sample presence based on threshold
-contain_sample = list(tile_means > background_threshold)
+if background_threshold is None:
+    # no valley in the histogram (e.g. all tiles contain sample): keep all tiles
+    contain_sample = [True] * len(tile_means)
+else:
+    contain_sample = list(tile_means > background_threshold)
 
 # Optional: print tile means
 for i_tile, mean_val in zip(metadata["chunks"], tile_means):
@@ -138,6 +142,7 @@ with dask.config.set(scheduler="threads"), ProgressBar():
         post_registration_quality_threshold=0.6,
         n_parallel_pairwise_regs=snakemake.params.get("n_parallel_pairwise_regs", 8),
         return_dict=True,
+        plot_summary=True,
         **snakemake.params.registration_opts,
     )
 

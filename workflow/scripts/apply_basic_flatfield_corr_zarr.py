@@ -3,12 +3,13 @@
 corrected = (raw - darkfield) / flatfield, clipped to uint16 range.
 
 Work items are (tile, channel, z-slab of out_chunks[0] planes), processed with a
-thread pool and written straight into 3D output chunks (avoids a dask rechunk
+process pool (zarr-python 3 does not scale with threads) and written straight into 3D output chunks (avoids a dask rechunk
 from plane-chunks to 3D blocks, which needs a lot of memory/scheduler overhead).
 """
 
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+import multiprocessing as mp
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 import numpy as np
@@ -43,7 +44,17 @@ out = zarr.create_array(
 )
 
 
+_arrs = None
+
+
 def process(t, c, z0):
+    global _arrs
+    if _arrs is None:  # open once per worker process
+        _arrs = (
+            zarr.open_array(snakemake.input.zarr, mode="r"),
+            zarr.open_array(snakemake.output.zarr, mode="r+"),
+        )
+    src, out = _arrs
     z1 = min(z0 + z_slab, n_z)
     im = src[t, c, z0:z1].astype(np.float32)
     im -= darks[c]
@@ -61,7 +72,7 @@ tasks = [
 ]
 t0 = time.time()
 total = 0
-with ThreadPoolExecutor(snakemake.threads) as ex:
+with ProcessPoolExecutor(snakemake.threads, mp_context=mp.get_context("fork")) as ex:
     futs = [ex.submit(process, *task) for task in tasks]
     for i, f in enumerate(as_completed(futs)):
         total += f.result()
