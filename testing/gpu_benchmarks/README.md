@@ -80,10 +80,23 @@ it should be ~20-25 min.
 | blaze_tif_to_zarr (414 GB, threads version) | 17 min (processes: ~10 min expected) |
 | fit_basic_flatfield_corr (x3, GPU) | 26-38 s each |
 | apply_basic_flatfield_corr | 1 min 55 s |
-| mvstitcher_registration | 35 min (CPU; binning 2, full z) - next bottleneck |
+| mvstitcher_registration | 35 min (binning 2, 8 parallel pairs); 70 s possible, see below |
 | mvstitcher_fusion (GPU) | 49 min |
 
 Registration: 35/38 pairs used, quality 0.88-1.0, corrections up to ~36 um in y and a few um/column drift in x.
+
+### Registration speed (`reg_binning_test.py`, 24 tiles, 38 pairs, full z)
+
+| binning | n_parallel_pairwise_regs | time |
+|---|---|---|
+| 2 | 8 (previous default) | 35 min (pipeline run) |
+| 2 | 38 (all pairs) | 11.6 min |
+| 4 | 38 (all pairs) | **70 s** |
+
+Binning 4 vs pipeline binning-2 result, after removing the common (gauge) offset: median 2.1 um (~1 px)
+difference per tile; the one outlier (tile 2, ~14 um) is a tile whose edges were quality-filtered in the
+pipeline run (left at identity), but registered at binning 4. Default `n_parallel_pairwise_regs` is now 64;
+`registration_binning` 4 is a good fast option for 4x data.
 
 ## QC figures (`qc/`)
 
@@ -100,7 +113,7 @@ left/right light-sheet blending seam; BaSiC's smooth flatfield does not remove i
 - Imaris comparison: the `.ims` files in `raw/ims_4x/` are not readable as HDF5 (no HDF5 signature anywhere
   in the first 64 MB; high-entropy bytes, same `9b7a3800` header on all three) - they look encrypted
   (e.g. copied off a BitLocker/EFS Windows drive). Need a readable copy.
-- Registration speed: try `registration_binning` 4, or register on a z-subsampled/lower-res level.
+- Consider making `registration_binning: 4` the default for 4x data (see above).
 - `ome_zarr_to_nii` (zarrnii) not tested in this env.
 - pixi env does not contain the GPU stack; conda envs (`workflow/envs/*.yml`) were updated, but this run used a
   single uv venv (see below) with `snakemake` run without `--use-conda`.

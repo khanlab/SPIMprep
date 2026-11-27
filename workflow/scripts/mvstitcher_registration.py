@@ -140,7 +140,7 @@ with dask.config.set(scheduler="threads"), ProgressBar():
         pre_registration_pruning_method="keep_axis_aligned",
         post_registration_do_quality_filter=True,
         post_registration_quality_threshold=0.6,
-        n_parallel_pairwise_regs=snakemake.params.get("n_parallel_pairwise_regs", 8),
+        n_parallel_pairwise_regs=snakemake.params.get("n_parallel_pairwise_regs", 64),
         return_dict=True,
         plot_summary=True,
         **snakemake.params.registration_opts,

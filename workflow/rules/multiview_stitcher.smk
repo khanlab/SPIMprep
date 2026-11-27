@@ -18,7 +18,7 @@ rule mvstitcher_registration:
         fusion_opts=config["multiview_stitcher"]["fusion"],
         reg_channel_index=1,  #later can make this a parameter chosen based on stains
         n_parallel_pairwise_regs=config["multiview_stitcher"].get(
-            "n_parallel_pairwise_regs", 8
+            "n_parallel_pairwise_regs", 64
         ),
         uri=get_output_ome_zarr_uri(),
         storage_provider_settings=workflow.storage_provider_settings,
