@@ -87,13 +87,16 @@ output_stack_properties = fusion.calc_fusion_stack_properties(
 print("output_stack_properties", output_stack_properties)
 
 
+# one persistent pool for all batches (creating a pool per batch wastes worker
+# start-up time and leaves workers idle at the tail of every batch)
+if pool_type == "threads":
+    executor = ThreadPoolExecutor(n_workers)
+else:
+    executor = ProcessPoolExecutor(n_workers, mp_context=mp.get_context("fork"))
+
+
 def batch_func(func, block_ids):
-    if pool_type == "threads":
-        ex = ThreadPoolExecutor(n_workers)
-    else:
-        ex = ProcessPoolExecutor(n_workers, mp_context=mp.get_context("fork"))
-    with ex:
-        list(ex.map(func, block_ids))
+    list(executor.map(func, block_ids))
 
 
 t0 = time.time()
@@ -107,4 +110,5 @@ fused = fusion.fuse(
     zarr_options={"ome_zarr": True, "ngff_version": "0.4"},
     batch_options={"batch_func": batch_func, "n_batch": n_workers * 8},
 )
+executor.shutdown()
 print(f"fusion ({backend}, {n_workers} {pool_type}) took {time.time()-t0:.1f}s")
