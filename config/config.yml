@@ -36,7 +36,7 @@ basic_flatfield_corr:
   enabled: True
   streaming: True # read tifs, fit BaSiC and write the corrected zarr in one step (no raw zarr); False: separate steps
   streaming_workers: 48 # processes for the above (~0.6 GB memory each)
-  max_n_images: 5000
+  max_n_images: 1000 # planes sampled per channel for the BaSiC fit (1000 vs 5000: flatfield within ~0.2%)
   device: auto # BaSiCPy>=2 (pytorch) device: auto (cuda if available), cuda or cpu
   downsample: 4 # block-average sampled planes by this factor before fitting
   out_chunks: [256, 256, 256] # zyx chunks of flatfield-corrected zarr (used as input for fusion)
