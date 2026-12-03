@@ -1,8 +1,9 @@
 samples: 'config/samples.tsv'
 
-root: ''
+root: '/nfs/trident3/lightsheet/prado/mouse_app_lecanemab_batch4/.test_stitching/bids'
 #cifs/khan_new/datasets/MIND/mouse_appmaptapoe' # can use a s3:// or gcs:// prefix to write output to cloud storage
-work: ""
+work: '/nfs/trident3/lightsheet/prado/mouse_app_lecanemab_batch4/.test_stitching/work'
+
 
 remote_creds: '~/.config/gcloud/application_default_credentials.json' #this is needed so we can pass creds to container
 
@@ -18,7 +19,7 @@ import_blaze:
   raw_tif_pattern_zstack:  "{prefix}_Blaze[{tilex} x {tiley}]_C{channel}.ome.tif"
   raw_tif_pattern_notile:  "{prefix}_Blaze_C{channel}_xyz-Table Z{zslice}.ome.tif"
   use_fast_reader: True # direct parallel slab reads of z-stack tifs (blaze_tif_to_zarr), instead of bioformats2raw
-  z_slab: 32 # number of z-planes per read with the fast reader
+  z_slab: 32 # z-planes per read and per zarr shard (output file) with the fast reader
   threads: 64 # threads for fast reader (I/O bound)
   subset_tiles_x: # optional list of tile indices (first index in filename) to import, e.g. for testing
   subset_tiles_y: # optional list of tile indices (second index in filename)
