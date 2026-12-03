@@ -23,6 +23,23 @@ Full dataset: **36 min 53 s** (0.60 GB/s), 48 workers. Sampling 28.5 s, fit 11.3
 - Full run: 240 planes (one per file) recomputed with the same reader and models: all identical.
 - The 4-tile run with 5000 samples took 193 s, versus 183 s for the separate rules.
 
+## Full dataset: old steps vs single pass
+
+One run each, one after the other (single pass first), so server load may differ.
+
+| | Separate rules (5000 samples) | Single pass (1000 samples) |
+|---|---|---|
+| Total (Snakemake) | 41 min 21 s | **36 min 56 s** |
+| Import | 33 min 43 s (0.66 GB/s) | - |
+| Fit, 3 channels at the same time | 44 s | 11 s |
+| Apply | 6 min 53 s | - |
+| Average speed including sampling and fit | - | 0.60 GB/s |
+| Local disk | 495 GB raw + 545 GB corrected | 545 GB corrected |
+
+The old import alone read slightly faster (128 parallel reads) than the new step (48).
+Read tests of 256-plane slabs show no clear gain from more readers:
+48: 0.64, 0.66 GB/s; 96: 0.65, 0.63 GB/s; 128: 0.67 GB/s (one test).
+
 ## Number of sampled planes
 
 1000 vs 5000 per channel: flatfield differs by 0.17% or less for 99% of pixels. The 1000 were drawn
