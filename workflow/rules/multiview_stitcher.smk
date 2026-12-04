@@ -186,6 +186,7 @@ rule mvstitcher_fusion:
         mem_mb=128000,
         runtime=480,
         gpu=1 if config["multiview_stitcher"]["fusion"].get("backend") == "cupy" else 0,
+        tasks_per_gpu=0,
     group:
         "preproc"
     container:

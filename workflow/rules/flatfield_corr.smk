@@ -34,8 +34,9 @@ rule fit_basic_flatfield_corr:
         ),
     resources:
         runtime=90,
-        mem_mb=32000,
+        mem_mb=8000,
         gpu=1 if config["basic_flatfield_corr"].get("device", "auto") != "cpu" else 0,
+        tasks_per_gpu=0,
     threads: 16
     benchmark:
         bids(
@@ -121,7 +122,7 @@ rule apply_basic_flatfield_corr:
         ),
     resources:
         runtime=60,
-        mem_mb=32000,
+        mem_mb=80000,
         disk_mb=1000000,  #1TB
     threads: 32
     group:

@@ -44,9 +44,9 @@ basic_flatfield_corr:
 multiview_stitcher:
   registration:
     registration_binning:
-      z: 2
-      y: 2
-      x: 2
+      z: 4
+      y: 4
+      x: 4
   n_parallel_pairwise_regs: 64 # pairwise regs run concurrently (38 pairs for 24 tiles: 8 -> 35 min, all -> 12 min at binning 2, 70 s at binning 4)
   fusion:
     backend: cupy # cupy (GPU, needs multiview-stitcher[gpu-cuda12]) or numpy (CPU)
