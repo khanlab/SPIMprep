@@ -29,11 +29,12 @@ rule fit_basic_flatfield_corr:
                     stain="{stain}",
                     suffix="basicmodel",
                 )
-            )
+            ),
+            group_jobs=True,
         ),
     resources:
         runtime=90,
-        mem_mb=64000,
+        mem_mb=32000,
         gpu=1 if config["basic_flatfield_corr"].get("device", "auto") != "cpu" else 0,
     threads: 16
     benchmark:
@@ -97,7 +98,8 @@ rule apply_basic_flatfield_corr:
                     desc="flatcorr",
                     suffix="SPIM.zarr",
                 )
-            )
+            ),
+            group_jobs=True,
         ),
     benchmark:
         bids(

@@ -97,7 +97,8 @@ rule blaze_to_metadata:
                 sample="{sample}",
                 acq="{acq,[a-zA-Z0-9]*blaze[a-zA-Z0-9]*}",
                 suffix="SPIM.json",
-            )
+            ),
+            group_jobs=True,
         ),
     threads: 1
     resources:
@@ -154,6 +155,8 @@ rule copy_blaze_metadata:
             acq="{acq}",
             suffix="log.txt",
         ),
+    group:
+        "preproc"
     shell:
         "cp {input} {output} &> {log}"
 
@@ -398,7 +401,8 @@ rule blaze_tif_to_zarr:
                     desc="raw",
                     suffix="SPIM.zarr",
                 )
-            )
+            ),
+            group_jobs=True,
         ),
     benchmark:
         bids(

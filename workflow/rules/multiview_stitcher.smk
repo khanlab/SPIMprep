@@ -23,23 +23,29 @@ rule mvstitcher_registration:
         uri=get_output_ome_zarr_uri(),
         storage_provider_settings=workflow.storage_provider_settings,
     output:
-        affines=bids(
-            root=work,
-            subject="{subject}",
-            datatype="micr",
-            sample="{sample}",
-            acq="{acq}",
-            desc="mvstitched{desc}",
-            suffix="affines.npz",
+        affines=temp(
+            bids(
+                root=work,
+                subject="{subject}",
+                datatype="micr",
+                sample="{sample}",
+                acq="{acq}",
+                desc="mvstitched{desc}",
+                suffix="affines.npz",
+            ),
+            group_jobs=True,
         ),
-        reg_result_pkl=bids(
-            root=work,
-            subject="{subject}",
-            datatype="micr",
-            sample="{sample}",
-            acq="{acq}",
-            desc="mvstitched{desc}",
-            suffix="regresult.pkl",
+        reg_result_pkl=temp(
+            bids(
+                root=work,
+                subject="{subject}",
+                datatype="micr",
+                sample="{sample}",
+                acq="{acq}",
+                desc="mvstitched{desc}",
+                suffix="regresult.pkl",
+            ),
+            group_jobs=True,
         ),
     benchmark:
         bids(
@@ -63,7 +69,7 @@ rule mvstitcher_registration:
         ),
     threads: config["total_cores"]
     resources:
-        mem_mb=config["total_mem_mb"],
+        mem_mb=128000,
         runtime=240,
     group:
         "preproc"
@@ -177,7 +183,7 @@ rule mvstitcher_fusion:
         ),
     threads: config["total_cores"]
     resources:
-        mem_mb=config["total_mem_mb"],
+        mem_mb=128000,
         runtime=480,
         gpu=1 if config["multiview_stitcher"]["fusion"].get("backend") == "cupy" else 0,
     group:
