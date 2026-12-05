@@ -380,7 +380,7 @@ def zarr_to_ims(
     staging_dir=None,
     image_name=None,
     start_method=None,
-    log=print,
+    log=None,
 ):
     """Convert an OME-Zarr (axes [t,]c,z,y,x, uint16) to an Imaris .ims file.
 
@@ -390,6 +390,11 @@ def zarr_to_ims(
         size (rounded up to 64). Memory ~ slab_z * Y * X * 2 bytes.
     start_method: multiprocessing start method (default: platform default).
     """
+    if log is None:
+
+        def log(msg):
+            print(msg, flush=True)
+
     t_start = time.time()
     arr_path, prefix, n_chan, shape, voxel, omero_names, dtype, zchunks = (
         read_ome_zarr_meta(zarr_path, level)
