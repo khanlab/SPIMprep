@@ -2,7 +2,10 @@
 authors = ["Ali Khan <alik@robarts.ca>"]
 channels = ["conda-forge", "bioconda", "ome"]
 name = "SPIMprep"
-platforms = ["linux-64"]
+platforms = [
+    { platform = "linux-64" },
+    { name = "linux-64-cuda", platform = "linux-64", cuda = "12.0" },
+]
 version = "0.1.0"
 
 [tasks]
@@ -42,6 +45,30 @@ snakemake-storage-plugin-fs = ">=1.1.2,<2"
 markdown-it-py = "<4"
 docutils = "<0.22"
 
+# the CUDA platform is only solved for the gpu environment
+[feature.cpu]
+platforms = ["linux-64"]
+
+[feature.gpu]
+platforms = ["linux-64-cuda"]
+
+# flatfield correction (BaSiCPy, pytorch) and GPU fusion (multiview-stitcher, cupy)
+[feature.gpu.dependencies]
+cuda-version = "12.*"
+pytorch-gpu = "*"
+cupy = ">=13.6"
+scikit-image = "*"
+scipy = "<1.13" # required by basicpy 2.0.0
+# same versions as the default environment (slurm GPU group jobs tested with these)
+snakemake = "9.9.*"
+snakemake-executor-plugin-slurm = "1.6.*"
+snakemake-executor-plugin-slurm-jobstep = "0.3.*"
+
+[feature.gpu.pypi-dependencies]
+basicpy = "==2.0.0"
+# no gpu-cuda12 extra: cupy comes from conda-forge
+multiview-stitcher = "==0.1.64"
+
 [feature.dev.dependencies]
 black   = "*"
 isort   = "*"
@@ -49,13 +76,16 @@ snakefmt = "*"
 pytest  = "*"
 
 [environments.default]
-features = ["runtime"]
+features = ["runtime", "cpu"]
+
+[environments.gpu]
+features = ["runtime", "gpu"]
 
 [environments.dev]
-features = ["runtime", "dev"]
+features = ["runtime", "dev", "cpu"]
 
 [environments.dev-only]
-features = ["dev"]
+features = ["dev", "cpu"]
 
 [pypi-dependencies]
 ngff-zarr = { version = ">=0.18.1,<0.19", extras = ["all"] }

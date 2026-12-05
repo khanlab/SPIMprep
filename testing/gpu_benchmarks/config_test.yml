@@ -1,0 +1,5 @@
+import_blaze:
+  subset_tiles_x: [0, 1, 2, 3]
+  subset_tiles_y: [7, 8, 9, 10, 11, 12]
+  threads: 64
+total_cores: 128

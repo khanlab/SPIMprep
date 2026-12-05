@@ -17,6 +17,11 @@ import_blaze:
   raw_tif_pattern: "{prefix}_Blaze[{tilex} x {tiley}]_C{channel}_xyz-Table Z{zslice}.ome.tif"
   raw_tif_pattern_zstack:  "{prefix}_Blaze[{tilex} x {tiley}]_C{channel}.ome.tif"
   raw_tif_pattern_notile:  "{prefix}_Blaze_C{channel}_xyz-Table Z{zslice}.ome.tif"
+  use_fast_reader: True # direct parallel slab reads of z-stack tifs (blaze_tif_to_zarr), instead of bioformats2raw
+  z_slab: 32 # number of z-planes per read with the fast reader
+  threads: 64 # threads for fast reader (I/O bound)
+  subset_tiles_x: # optional list of tile indices (first index in filename) to import, e.g. for testing
+  subset_tiles_y: # optional list of tile indices (second index in filename)
   intensity_rescaling: 0.5 #raw images seem to be at the upper end of uint16 (over-saturated) -- causes wrapping issues when adjusting with flatfield correction etc. this rescales the raw data as it imports it..
 
 import_prestitched:
@@ -29,19 +34,24 @@ import_prestitched:
 basic_flatfield_corr:
   enabled: True
   max_n_images: 5000
+  device: auto # BaSiCPy>=2 (pytorch) device: auto (cuda if available), cuda or cpu
+  downsample: 4 # block-average sampled planes by this factor before fitting
+  out_chunks: [256, 256, 256] # zyx chunks of flatfield-corrected zarr (used as input for fusion)
   fitting_opts:
-    get_darkfield: True
+    get_darkfield: False # BaSiCPy 2: darkfield estimation diverged to NaN on this data (falls back automatically if True)
     smoothness_flatfield: 1.0
-    smoothness_darkfield: 1.0
-    sparse_cost_darkfield: 0.01
 
 multiview_stitcher:
   registration:
     registration_binning:
-      z: 2
-      y: 2
-      x: 2
+      z: 4
+      y: 4
+      x: 4
+  n_parallel_pairwise_regs: 64 # pairwise regs run concurrently (38 pairs for 24 tiles: 8 -> 35 min, all -> 12 min at binning 2, 70 s at binning 4)
   fusion:
+    backend: cupy # cupy (GPU, needs multiview-stitcher[gpu-cuda12]) or numpy (CPU)
+    n_workers: 32 # number of output blocks fused concurrently (cupy: ~0.5GB GPU mem each; 64 OOMs on 46GB L40S)
+    pool: processes # processes or threads (threads do not scale: zarr-python 3 I/O is serialised per process)
     output_chunksize: 
       t: 1
       c: 1

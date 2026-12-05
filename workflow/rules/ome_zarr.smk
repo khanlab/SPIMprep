@@ -129,7 +129,7 @@ rule ome_zarr_to_nii:
         ),
     threads: config["total_cores"]
     resources:
-        mem_mb=16000,
+        mem_mb=8000,
         runtime=120,
     group:
         "preproc"

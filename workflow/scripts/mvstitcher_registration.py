@@ -2,6 +2,7 @@ import json
 import os
 import pickle
 
+import dask
 import dask.array as da
 import matplotlib
 import matplotlib.pyplot as plt
@@ -72,7 +73,9 @@ channel = metadata["channels"][snakemake.params.reg_channel_index]
 
 # Select the relevant channel across all tiles
 # Resulting shape: (num_tiles, z, y, x)
-selected = darr[:, snakemake.params.reg_channel_index, :, :, :]
+# (subsample z for speed -- this only needs a rough per-tile mean)
+z_step = max(1, n_z // 64)
+selected = darr[:, snakemake.params.reg_channel_index, ::z_step, :, :]
 
 # Compute mean across spatial dimensions per tile
 # Resulting shape: (num_tiles,)
@@ -84,7 +87,11 @@ background_threshold = get_background_threshold(tile_means)
 print(f"background threshold: {background_threshold}")
 
 # Determine sample presence based on threshold
-contain_sample = list(tile_means > background_threshold)
+if background_threshold is None:
+    # no valley in the histogram (e.g. all tiles contain sample): keep all tiles
+    contain_sample = [True] * len(tile_means)
+else:
+    contain_sample = list(tile_means > background_threshold)
 
 # Optional: print tile means
 for i_tile, mean_val in zip(metadata["chunks"], tile_means):
@@ -124,7 +131,7 @@ for i_tile in metadata["chunks"]:
 
 # exclude tiles containing only background from registration
 print("performing stitching registration")
-with ProgressBar():
+with dask.config.set(scheduler="threads"), ProgressBar():
     reg_result = registration.register(
         [msim for i, msim in enumerate(msims) if contain_sample[i]],
         reg_channel_index=snakemake.params.reg_channel_index,
@@ -133,8 +140,9 @@ with ProgressBar():
         pre_registration_pruning_method="keep_axis_aligned",
         post_registration_do_quality_filter=True,
         post_registration_quality_threshold=0.6,
-        scheduler="threads",
+        n_parallel_pairwise_regs=snakemake.params.get("n_parallel_pairwise_regs", 64),
         return_dict=True,
+        plot_summary=True,
         **snakemake.params.registration_opts,
     )
 
