@@ -20,6 +20,7 @@ output_formats:
 imaris:
   n_workers: 32 # processes reading + compressing the full-resolution level
   slab_z: 256 # z-planes per pass (multiple of 64); memory ~ slab_z * Y * X * 2 bytes
+  stage_locally: False # True: write the .ims in work, then copy to root (AS296F1, 441 GB: 29 min write + 24 min copy vs 47 min writing directly to NFS)
   mem_mb: 128000
 
 #total resources available, used to set rule resources
