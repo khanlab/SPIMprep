@@ -8,6 +8,21 @@ remote_creds: '~/.config/gcloud/application_default_credentials.json' #this is n
 
 use_zipstore: False #if True, produce SPIM.ome.zarr.zip instead of SPIM.ome.zarr
 
+# final output formats: any of ome_zarr, imaris
+#  - imaris (.ims, HDF5, same layout as ImarisConvert) is produced for the Blaze
+#    (multiview-stitcher) path only; fusion then writes its OME-Zarr to `work`
+#    (use node-local scratch) and the .ims is written from it
+#  - with [imaris] only, the fused OME-Zarr is temporary; add ome_zarr to keep it
+#    (copied to root, or zipped with use_zipstore)
+output_formats:
+  - ome_zarr
+
+imaris:
+  n_workers: 32 # processes reading + compressing the full-resolution level
+  slab_z: 256 # z-planes per pass (multiple of 64); memory ~ slab_z * Y * X * 2 bytes
+  stage_locally: False # True: write the .ims in work, then copy to root (AS296F1, 441 GB: 29 min write + 24 min copy vs 47 min writing directly to NFS)
+  mem_mb: 128000
+
 #total resources available, used to set rule resources
 total_cores: 32 
 total_mem_mb: 500000 

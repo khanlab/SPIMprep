@@ -162,7 +162,18 @@ rule mvstitcher_fusion:
         uri=get_output_ome_zarr_uri(),
         storage_provider_settings=workflow.storage_provider_settings,
     output:
-        **get_output_ome_zarr("blaze"),
+        # with imaris output, fuse to node-local work; the .ims (and the final
+        # OME-Zarr, if requested) are written from there
+        **(
+            {
+                "zarr": temp(
+                    directory(get_fused_ome_zarr_work()),
+                    group_jobs=True,
+                )
+            }
+            if fusion_to_work()
+            else get_output_ome_zarr("blaze")
+        ),
     benchmark:
         bids(
             root="benchmarks",
