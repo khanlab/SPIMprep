@@ -38,12 +38,28 @@ if backend == "cupy":
         print("cupy not available, falling back to numpy backend")
         backend = "numpy"
 
+if backend != "cupy":
+    # multiview-stitcher (0.1.64) calls clear_cupy_memory() after every block
+    # whenever cupy is importable, even with backend='numpy'; on a node without
+    # an allocated GPU that raises CUDARuntimeError. Only collect garbage then.
+    import gc
+
+    from multiview_stitcher import misc_utils
+    from multiview_stitcher import weights as mvs_weights
+
+    def _clear_memory_cpu():
+        gc.collect()
+        return False
+
+    misc_utils.clear_cupy_memory = _clear_memory_cpu
+    mvs_weights.clear_cupy_memory = _clear_memory_cpu
+
 # inner dask graphs (per output block) are small; keep them single-threaded
 # inside each worker so parallelism comes from the block pool
 dask.config.set(scheduler="single-threaded")
 
 darr = da.from_zarr(snakemake.input.zarr)
-(n_tiles, n_chans, n_z, n_y, n_x) = darr.shape
+n_tiles, n_chans, n_z, n_y, n_x = darr.shape
 
 with open(snakemake.input.metadata_json) as fp:
     metadata = json.load(fp)
@@ -80,7 +96,9 @@ for i_tile in metadata["chunks"]:
 # use affine_metadata (ie affines without registration) to get overall bounding box
 output_stack_properties = fusion.calc_fusion_stack_properties(
     sims,
-    params=[si_utils.get_affine_from_sim(s, transform_key="affine_metadata") for s in sims],
+    params=[
+        si_utils.get_affine_from_sim(s, transform_key="affine_metadata") for s in sims
+    ],
     spacing=si_utils.get_spacing_from_sim(sims[0]),
     mode="union",
 )
