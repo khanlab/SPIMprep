@@ -41,6 +41,7 @@ import argparse
 import datetime
 import json
 import math
+import mmap
 import multiprocessing as mp
 import os
 import shutil
@@ -161,14 +162,50 @@ def _iter_chunks(block, z_off, padded_yx, chunks=IMS_CHUNKS):
 # ---------------------------------------------------------------------------
 
 _W = {}
+# with the fork start method, workers inherit this anonymous shared mapping
+# (nothing named in /dev/shm that systemd-logind RemoveIPC could delete when
+# the user's last login session on the node ends)
+_FORK_BUF = {}
+
+
+class _SlabBuffer:
+    """Shared slab buffer: anonymous shared mmap for fork, named
+    multiprocessing.shared_memory otherwise (spawn / forkserver / Windows)."""
+
+    def __init__(self, nbytes, start_method):
+        self.name = None
+        if start_method == "fork":
+            self.buf = mmap.mmap(-1, nbytes)
+            self.shm = None
+        else:
+            self.shm = shared_memory.SharedMemory(create=True, size=nbytes)
+            self.buf = self.shm.buf
+            self.name = self.shm.name
+
+    def close(self):
+        if self.shm is not None:
+            self.shm.close()
+            try:
+                self.shm.unlink()
+            except FileNotFoundError:  # already removed (e.g. RemoveIPC)
+                pass
+        else:
+            try:
+                self.buf.close()
+            except BufferError:  # numpy views still alive; freed with them
+                pass
 
 
 def _worker_init(zarr_path, array_path, prefix, shm_name, slab_shape, dtype):
     _W["arr"] = zarr.open_array(os.path.join(zarr_path, array_path), mode="r")
     _W["prefix"] = prefix
-    shm = shared_memory.SharedMemory(name=shm_name)
-    _W["shm"] = shm  # keep a reference
-    _W["slab"] = np.ndarray(slab_shape, dtype=dtype, buffer=shm.buf)
+    if shm_name is None:
+        buf = _FORK_BUF["buf"]
+    else:
+        shm = shared_memory.SharedMemory(name=shm_name)
+        _W["shm"] = shm  # keep a reference
+        buf = shm.buf
+    _W["slab"] = np.ndarray(slab_shape, dtype=dtype, buffer=buf)
 
 
 def _worker_tile(c, z0, nz_valid, y0, y1, x0, x1, padded_yx):
@@ -434,9 +471,10 @@ def zarr_to_ims(
 
     padded0 = padded_shape(shape)
     slab_shape = (slab_z, padded0[1], padded0[2])
-    shm = shared_memory.SharedMemory(create=True, size=int(np.prod(slab_shape)) * 2)
-    slab = np.ndarray(slab_shape, dtype=np.uint16, buffer=shm.buf)
     ctx = mp.get_context(start_method) if start_method else mp.get_context()
+    shm = _SlabBuffer(int(np.prod(slab_shape)) * 2, ctx.get_start_method())
+    _FORK_BUF["buf"] = shm.buf
+    slab = np.ndarray(slab_shape, dtype=np.uint16, buffer=shm.buf)
     hists = np.zeros((n_chan, len(shapes), 65536), dtype=np.int64)
 
     try:
@@ -566,8 +604,9 @@ def zarr_to_ims(
             )
             _write_thumbnail(f, shapes, n_chan, colors, ranges)
     finally:
+        del slab
+        _FORK_BUF.clear()
         shm.close()
-        shm.unlink()
 
     t_write = time.time() - t_start
     size = os.path.getsize(out_tmp)
