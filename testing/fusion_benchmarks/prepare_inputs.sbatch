@@ -20,9 +20,9 @@ mkdir -p $OUT
 cd $REPO
 B=sub-${SUBJ}_sample-brain_acq-${ACQ}
 W=$WORK/sub-$SUBJ/micr
-snakemake --cores $SLURM_CPUS_PER_TASK --notemp \
-  --config samples=$SAMPLES root=$ROOT work=$WORK \
-  $W/${B}_desc-flatcorr_SPIM.zarr $W/${B}_desc-mvstitchedflatcorr_affines.npz
+snakemake $W/${B}_desc-flatcorr_SPIM.zarr $W/${B}_desc-mvstitchedflatcorr_affines.npz \
+  --cores $SLURM_CPUS_PER_TASK --notemp \
+  --config samples=$SAMPLES root=$ROOT work=$WORK
 python $REPO/testing/fusion_benchmarks/crop_inputs.py \
   $W/${B}_desc-flatcorr_SPIM.zarr $ROOT/sub-$SUBJ/micr/${B}_SPIM.json \
   $W/${B}_desc-mvstitchedflatcorr_affines.npz \
