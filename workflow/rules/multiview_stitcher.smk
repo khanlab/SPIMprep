@@ -158,6 +158,8 @@ rule mvstitcher_fusion:
         channels=get_stains,
         registration_opts=config["multiview_stitcher"]["registration"],
         fusion_opts=config["multiview_stitcher"]["fusion"],
+        backend=get_fusion_backend(),
+        n_workers=get_fusion_n_workers,
         reg_channel_index=1,  #later can make this a parameter chosen based on stains
         uri=get_output_ome_zarr_uri(),
         storage_provider_settings=workflow.storage_provider_settings,
@@ -194,9 +196,9 @@ rule mvstitcher_fusion:
         ),
     threads: config["total_cores"]
     resources:
-        mem_mb=128000,
+        mem_mb=get_fusion_mem_mb,
         runtime=480,
-        gpu=1 if config["multiview_stitcher"]["fusion"].get("backend") == "cupy" else 0,
+        gpu=1 if get_fusion_backend() == "cupy" else 0,
         tasks_per_gpu=0,
     group:
         "preproc"

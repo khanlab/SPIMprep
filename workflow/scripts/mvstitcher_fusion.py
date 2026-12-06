@@ -21,8 +21,8 @@ from multiview_stitcher import fusion, io, msi_utils, param_utils
 from multiview_stitcher import spatial_image_utils as si_utils
 
 fusion_opts = dict(snakemake.params.fusion_opts)
-backend = fusion_opts.get("backend", "numpy")
-n_workers = int(fusion_opts.get("n_workers", snakemake.threads))
+backend = snakemake.params.get("backend", fusion_opts.get("backend", "numpy"))
+n_workers = int(snakemake.params.get("n_workers", snakemake.threads))
 pool_type = fusion_opts.get("pool", "processes")
 chunk = fusion_opts.get("output_chunksize", {"z": 256, "y": 256, "x": 256})
 output_chunksize = {d: int(chunk[d]) for d in ("z", "y", "x")}
@@ -33,10 +33,17 @@ if backend == "cupy":
 
     preload_pip_cuda_libs()
     try:
-        import cupy  # noqa: F401
-    except ImportError:
-        print("cupy not available, falling back to numpy backend")
+        import cupy
+
+        if cupy.cuda.runtime.getDeviceCount() < 1:
+            raise RuntimeError("no CUDA device")
+    except Exception as err:  # not installed, or no usable GPU on this node
+        print(
+            f"cupy/GPU not usable ({err}), falling back to numpy backend "
+            f"with {snakemake.threads} workers"
+        )
         backend = "numpy"
+        n_workers = snakemake.threads
 
 if backend != "cupy":
     # multiview-stitcher (0.1.64) calls clear_cupy_memory() after every block

@@ -15,7 +15,7 @@ rule fit_basic_flatfield_corr:
         channel=lambda wildcards: get_stains(wildcards).index(wildcards.stain),
         max_n_images=config["basic_flatfield_corr"]["max_n_images"],
         basic_opts=config["basic_flatfield_corr"]["fitting_opts"],
-        device=config["basic_flatfield_corr"].get("device", "auto"),
+        device=get_basic_device(),
         downsample=config["basic_flatfield_corr"].get("downsample", 4),
     output:
         model_dir=temp(
@@ -35,7 +35,7 @@ rule fit_basic_flatfield_corr:
     resources:
         runtime=90,
         mem_mb=8000,
-        gpu=1 if config["basic_flatfield_corr"].get("device", "auto") != "cpu" else 0,
+        gpu=1 if get_basic_device() != "cpu" else 0,
         tasks_per_gpu=0,
     threads: 16
     benchmark:
