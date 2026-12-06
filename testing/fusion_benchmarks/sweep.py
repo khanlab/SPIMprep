@@ -94,6 +94,16 @@ def main():
     ap.add_argument(
         "--keep-ref", help="copy the reference (first) output here at the end"
     )
+    ap.add_argument(
+        "--full-graph",
+        nargs=2,
+        type=int,
+        metavar=("NZ_TOTAL", "N_CHANNELS"),
+        help="fuse from an input with the full tile shape (NZ_TOTAL planes, "
+        "N_CHANNELS channels) in which only the slab's chunks exist, so that "
+        "task graphs (and dispatch costs) are those of a whole-brain run; the "
+        "output is cropped to the slab",
+    )
     a = ap.parse_args()
 
     os.makedirs(a.workdir, exist_ok=True)
@@ -106,6 +116,41 @@ def main():
     src_zarr = os.path.join(local_in, "flatcorr.zarr")
     src_chunks = list(zarr.open_array(src_zarr, mode="r").chunks[-3:])
 
+    crop = None
+    if a.full_graph:
+        nz_total, n_ch = a.full_graph
+        md = json.load(open(os.path.join(local_in, "SPIM.json")))
+        z0 = md["benchmark_crop"]["z0"]
+        src = zarr.open_array(src_zarr, mode="r")
+        nz = src.shape[2]
+        full_dir = os.path.join(a.workdir, f"input_full_{nz_total}_{n_ch}")
+        full_zarr = os.path.join(full_dir, "flatcorr.zarr")
+        if not os.path.exists(os.path.join(full_dir, "SPIM.json")):
+            t = time.time()
+            os.makedirs(full_dir, exist_ok=True)
+            dst = zarr.open_array(
+                full_zarr,
+                mode="w",
+                shape=(src.shape[0], n_ch, nz_total) + src.shape[3:],
+                chunks=src.chunks,
+                dtype=src.dtype,
+                fill_value=0,
+                zarr_format=src.metadata.zarr_format,
+            )
+            for ti in range(src.shape[0]):
+                slab = src[ti, 0]
+                for c in range(n_ch):
+                    dst[ti, c, z0 : z0 + nz] = slab
+            vz = float(md["physical_size_z"])
+            for k in md["lookup_tile_offset_z"]:  # undo the crop shift
+                md["lookup_tile_offset_z"][k] += z0 * vz
+            json.dump(md, open(os.path.join(full_dir, "SPIM.json"), "w"))
+            shutil.copy(os.path.join(local_in, "affines.npz"), full_dir)
+            print(f"built full-graph input in {time.time() - t:.0f}s", flush=True)
+        local_in, src_zarr = full_dir, full_zarr
+        src_chunks = list(zarr.open_array(src_zarr, mode="r").chunks[-3:])
+        crop = [z0, nz]
+
     configs = json.load(open(a.configs))
     if a.only:
         configs = [c for c in configs if c["name"] in a.only]
@@ -114,6 +159,7 @@ def main():
         "backend",
         "n_workers",
         "pool",
+        "dispatch",
         "in_chunks",
         "out_chunks",
         "seconds",
@@ -151,6 +197,12 @@ def main():
         out = os.path.join(a.workdir, f"out_{cfg['name']}.ome.zarr")
         stats = os.path.join(a.workdir, f"stats_{cfg['name']}.json")
         shutil.rmtree(out, ignore_errors=True)
+        if crop:
+            cfg = dict(
+                cfg,
+                crop_z=crop,
+                channel_names=[f"c{i}" for i in range(a.full_graph[1])],
+            )
         print(f"== {cfg['name']}: {cfg}", flush=True)
         p = subprocess.run(
             [
@@ -173,13 +225,19 @@ def main():
             "backend": cfg["backend"],
             "n_workers": cfg["n_workers"],
             "pool": cfg.get("pool", "processes"),
+            "dispatch": cfg.get("dispatch", "initializer"),
             "in_chunks": "x".join(map(str, in_chunks)),
             "out_chunks": "x".join(map(str, cfg["out_chunks"])),
         }
         row.update(parse_time(p.stderr))
         if p.returncode != 0 or not os.path.exists(stats):
-            row["error"] = (p.stderr.strip().splitlines() or ["?"])[-1][:200]
-            print(p.stdout[-2000:], p.stderr[-3000:], flush=True)
+            log_path = os.path.join(
+                os.path.dirname(os.path.abspath(a.results)), f"log_{cfg['name']}.txt"
+            )
+            with open(log_path, "w") as lf:
+                lf.write(p.stdout + "\n---- stderr ----\n" + p.stderr)
+            errs = [ln for ln in p.stderr.splitlines() if "Error" in ln]
+            row["error"] = (errs[-1] if errs else "see " + log_path)[:200]
         else:
             s = json.load(open(stats))
             row.update(

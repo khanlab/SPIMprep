@@ -28,6 +28,10 @@ fusion_opts = dict(snakemake.params.fusion_opts)
 backend = snakemake.params.get("backend", fusion_opts.get("backend", "numpy"))
 n_workers = int(snakemake.params.get("n_workers", snakemake.threads))
 pool_type = fusion_opts.get("pool", "processes")
+# fork on Linux (workers inherit fuse_chunk without pickling); spawn elsewhere
+start_method = fusion_opts.get(
+    "start_method", "fork" if sys.platform.startswith("linux") else "spawn"
+)
 chunk = fusion_opts.get("output_chunksize", {"z": 256, "y": 256, "x": 256})
 output_chunksize = {d: int(chunk[d]) for d in ("z", "y", "x")}
 
@@ -123,20 +127,53 @@ output_stack_properties = fusion.calc_fusion_stack_properties(
 print("output_stack_properties", output_stack_properties)
 
 
-# one persistent pool for all batches (creating a pool per batch wastes worker
-# start-up time and leaves workers idle at the tail of every batch)
-if pool_type == "threads":
-    executor = ThreadPoolExecutor(n_workers)
-else:
-    executor = ProcessPoolExecutor(n_workers, mp_context=mp.get_context("fork"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+from lib import fusion_pool  # noqa: E402
+
+# dispatch: "initializer" (default) gives fuse_chunk to each worker once and then
+# sends only block ids; "per_task" pickles fuse_chunk (all tile images) for every
+# block, which was the bottleneck (see lib/fusion_pool.py). Kept for benchmarks.
+dispatch = fusion_opts.get("dispatch", "initializer")
+
+# one persistent pool for all batches, created at the first batch (when
+# fuse_chunk is known)
+executor = None
 
 
 batch_times = []
 
 
+def start_pool(func):
+    global executor
+    if pool_type == "threads":
+        fusion_pool.init(func)
+        executor = ThreadPoolExecutor(n_workers)
+    elif dispatch == "initializer":
+        executor = ProcessPoolExecutor(
+            n_workers,
+            mp_context=mp.get_context(start_method),
+            initializer=fusion_pool.init,
+            initargs=(func,),
+        )
+    else:
+        executor = ProcessPoolExecutor(
+            n_workers, mp_context=mp.get_context(start_method)
+        )
+    # start all workers now, before the GPU sampling thread exists
+    list(executor.map(fusion_pool.noop, range(n_workers)))
+    if backend == "cupy" and shutil.which("nvidia-smi"):
+        threading.Thread(target=sample_gpu, daemon=True).start()
+
+
 def batch_func(func, block_ids):
     tb = time.time()
-    list(executor.map(func, block_ids))
+    if executor is None:
+        start_pool(func)
+        batch_func.func = func
+    if dispatch == "per_task" or func is not batch_func.func:
+        list(executor.map(func, block_ids))
+    else:
+        list(executor.map(fusion_pool.run, block_ids))
     batch_times.append((len(block_ids), time.time() - tb))
 
 
@@ -165,12 +202,7 @@ def sample_gpu():
             pass
 
 
-# start the worker processes before any extra thread exists (fork + threads)
-list(executor.map(abs, range(n_workers)))
-
 t0 = time.time()
-if backend == "cupy" and shutil.which("nvidia-smi"):
-    threading.Thread(target=sample_gpu, daemon=True).start()
 fused = fusion.fuse(
     sims,
     transform_key="affine_registered",
@@ -181,7 +213,8 @@ fused = fusion.fuse(
     zarr_options={"ome_zarr": True, "ngff_version": "0.4"},
     batch_options={"batch_func": batch_func, "n_batch": n_workers * 8},
 )
-executor.shutdown()
+if executor is not None:
+    executor.shutdown()
 stop_sampling.set()
 elapsed = time.time() - t0
 print(f"fusion ({backend}, {n_workers} {pool_type}) took {elapsed:.1f}s")
@@ -195,6 +228,7 @@ stats = {
     "backend": backend,
     "n_workers": n_workers,
     "pool": pool_type,
+    "dispatch": dispatch,
     "threads": snakemake.threads,
     "n_tiles": len(sims),
     "output_shape_czyx": [n_chans] + [int(shape[d]) for d in ("z", "y", "x")],

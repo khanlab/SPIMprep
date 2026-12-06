@@ -28,16 +28,32 @@ snakemake = types.SimpleNamespace(
     params=P(
         fusion_opts={
             "pool": cfg.get("pool", "processes"),
+            "dispatch": cfg.get("dispatch", "initializer"),
             "output_chunksize": {"z": oc[0], "y": oc[1], "x": oc[2]},
         },
         backend=cfg["backend"],
         n_workers=int(cfg["n_workers"]),
-        channels=[cfg.get("channel_name", "ch")],
+        channels=cfg.get("channel_names", [cfg.get("channel_name", "ch")]),
         reg_channel_index=1,
         stats_json=stats_json,
     ),
     threads=threads,
 )
+crop = cfg.get("crop_z")  # [z0, nz]: fuse only this output z range (voxels)
+if crop:
+    from multiview_stitcher import fusion
+
+    _calc = fusion.calc_fusion_stack_properties
+
+    def calc_cropped(*args, **kwargs):
+        props = _calc(*args, **kwargs)
+        vz = props["spacing"]["z"]
+        props["origin"]["z"] = props["origin"]["z"] + crop[0] * vz
+        props["shape"]["z"] = int(crop[1])
+        return props
+
+    fusion.calc_fusion_stack_properties = calc_cropped
+
 sys.argv = [script]
 exec(
     compile(open(script).read(), script, "exec"),
