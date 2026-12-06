@@ -6,7 +6,10 @@ block-averaged on the CPU before being handed to BaSiC, which runs on the GPU
 when available (params.device: 'cuda', 'cpu' or 'auto').
 """
 
+import contextlib
 import json
+import os
+import tempfile
 import time
 import multiprocessing as mp
 from concurrent.futures import ProcessPoolExecutor
@@ -69,17 +72,50 @@ if (
         int(basic_opts.get("max_iterations", 500)), images.shape[0] + 1000
     )
 print("BaSiC options:", basic_opts)
-basic = BaSiC(device=device, **basic_opts)
+
+
+@contextlib.contextmanager
+def gpu_lock(active):
+    """Node-local lock so that BaSiC fits sharing a GPU run one at a time: the
+    per-channel fits of a subject can be scheduled concurrently (e.g. inside a
+    slurm group job), and at working size 640 x 109 each needs ~21 GB of GPU
+    memory (three at once ran out of memory on a 44 GB L40S). No-op on CPU or
+    where fcntl is unavailable (Windows)."""
+    try:
+        import fcntl
+    except ImportError:
+        active = False
+    if not active:
+        yield
+        return
+    dev = os.environ.get("CUDA_VISIBLE_DEVICES", "0").split(",")[0]
+    path = os.path.join(tempfile.gettempdir(), f"spimprep_basic_gpu{dev}.lock")
+    with open(path, "w") as fp:
+        t = time.time()
+        fcntl.flock(fp, fcntl.LOCK_EX)
+        if time.time() - t > 1:
+            print(f"waited {time.time() - t:.0f}s for the GPU", flush=True)
+        try:
+            yield
+        finally:
+            fcntl.flock(fp, fcntl.LOCK_UN)
+
 
 print(f"fitting BaSiC on {device}...")
 t0 = time.time()
-basic.fit(images)
-if not np.all(np.isfinite(basic.flatfield)) and basic_opts.get("get_darkfield"):
-    # darkfield estimation can diverge (NaN) in BaSiCPy 2 -- refit without it
-    print("WARNING: BaSiC fit gave non-finite flatfield, refitting without darkfield")
-    basic_opts["get_darkfield"] = False
+with gpu_lock(device == "cuda"):
     basic = BaSiC(device=device, **basic_opts)
     basic.fit(images)
+    if not np.all(np.isfinite(basic.flatfield)) and basic_opts.get("get_darkfield"):
+        # darkfield estimation can diverge (NaN) in BaSiCPy 2 -- refit without it
+        print(
+            "WARNING: BaSiC fit gave non-finite flatfield, refitting without darkfield"
+        )
+        basic_opts["get_darkfield"] = False
+        basic = BaSiC(device=device, **basic_opts)
+        basic.fit(images)
+    if device == "cuda":
+        torch.cuda.empty_cache()
 if not np.all(np.isfinite(basic.flatfield)):
     raise RuntimeError("BaSiC fit produced non-finite flatfield")
 fit_time = time.time() - t0
