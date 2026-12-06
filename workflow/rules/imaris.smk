@@ -120,10 +120,10 @@ rule imaris_to_ome_zarr:
         "../envs/imaris.yml"
     group:
         "preproc"
-    threads: config["total_cores"]
+    threads: 32  # not benchmarked
     resources:
         runtime=360,
-        mem_mb=config["total_mem_mb"],
+        mem_mb=500000,  # not benchmarked
     shadow:
         "minimal"
     script:

@@ -34,10 +34,11 @@ rule fit_basic_flatfield_corr:
         ),
     resources:
         runtime=90,
-        mem_mb=8000,
+        # measured (5000 planes, working_size 128): 9 GB PSS; GPU 0.4 busy cores, CPU 13
+        mem_mb=by_basic_device(16000, 32000),
         gpu=1 if get_basic_device() != "cpu" else 0,
         tasks_per_gpu=0,
-    threads: 16
+    threads: by_basic_device(8, 16)
     benchmark:
         bids(
             root="benchmarks",
@@ -123,9 +124,9 @@ rule apply_basic_flatfield_corr:
         ),
     resources:
         runtime=60,
-        mem_mb=80000,
+        mem_mb=96000,  # measured 65 GB PSS
         disk_mb=1000000,  #1TB
-    threads: 32
+    threads: 48  # measured 41-47 busy cores
     group:
         "preproc"
     conda:

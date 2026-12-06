@@ -117,14 +117,21 @@ def get_fusion_n_workers(wildcards, threads):
     return int(n)
 
 
+# Per-rule cores/memory by mode, from whole-brain benchmarks (AS296F1, 80 tiles,
+# 3 x 2501 x 10000 x 7160): mean busy cores / peak PSS per step, plus headroom.
+def by_basic_device(gpu_value, cpu_value):
+    return gpu_value if get_basic_device() != "cpu" else cpu_value
+
+
+def by_fusion_backend(gpu_value, cpu_value):
+    return gpu_value if get_fusion_backend() == "cupy" else cpu_value
+
+
 def get_fusion_mem_mb(wildcards, threads):
-    """GPU (32 workers): peak ~155 GB for a 2501x10000x7160x3 volume.
-    CPU: ~2.8 GB per worker (362 GB peak with 128 workers)."""
+    """GPU (32 workers): 17 GB PSS measured. CPU: 162 GB PSS with 128 workers."""
     if get_fusion_backend() == "cupy":
-        mem = 192000
-    else:
-        mem = 32000 + 3000 * get_fusion_n_workers(wildcards, threads)
-    return min(mem, int(config["total_mem_mb"]))
+        return 64000
+    return 32000 + 1500 * get_fusion_n_workers(wildcards, threads)
 
 
 # targets

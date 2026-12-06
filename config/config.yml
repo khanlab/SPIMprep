@@ -8,12 +8,6 @@ remote_creds: '~/.config/gcloud/application_default_credentials.json' #this is n
 
 use_zipstore: False #if True, produce SPIM.ome.zarr.zip instead of SPIM.ome.zarr
 
-#total resources available, used to set rule resources
-# cores and memory of one node (rri-cbs h nodes: 128 cores, 515 GB): rules use up to
-# these, and with a cluster executor each group job is packed to fit within them
-total_cores: 128
-total_mem_mb: 500000
-
 # GPU use: auto (GPU if the environment has cupy, i.e. the `gpu` pixi env; CPU
 # otherwise, e.g. the `default` env), true or false. Sets the BaSiC device and the
 # fusion backend/workers when those are `auto`, and the GPU requests of those rules.

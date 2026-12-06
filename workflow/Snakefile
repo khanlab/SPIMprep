@@ -29,27 +29,22 @@ samples = pd.read_csv(config["samples"], sep="\t", dtype=dtype)
 include: "rules/common.smk"
 
 
-# When submitting to a cluster (e.g. --executor slurm, no --cores), each group
-# job (one node) gets its own pool of cores, memory and one GPU. Snakemake
-# sizes a group job by packing its jobs into these limits, so the slurm request
-# fits on one node: no --resources / --set-threads needed on the command line,
-# and the limits do not serialise jobs of different groups (scope: local).
-# Local runs (--cores N) and dry-runs are unaffected. (The executor plugin is not
-# known yet when the Snakefile is parsed; cluster submission is recognised by
-# --jobs/_nodes being set without --cores.)
+# With a cluster executor (e.g. --executor slurm, no --cores), give each group
+# job (one subject) its own pool of one GPU, so the GPU rules of a group run one
+# after another on that GPU instead of the group requesting several GPUs. The
+# pool is per group (scope: local), so subjects still run concurrently. Cores
+# and memory are set per rule (see the rules), not as global totals.
+# (The executor plugin is not known yet when the Snakefile is parsed; cluster
+# submission is recognised by --jobs/_nodes being set without --cores.)
 if (
     workflow.global_resources.get("_cores") is None
     and workflow.global_resources.get("_nodes") is not None
+    and "gpu" not in workflow.global_resources
 ):
-    workflow.register_resource("_cores", int(config["total_cores"]))
-    if "mem_mb" not in workflow.global_resources:
-        workflow.register_resource("mem_mb", int(config["total_mem_mb"]))
-    if "gpu" not in workflow.global_resources:
-        workflow.register_resource("gpu", 1)
+    workflow.register_resource("gpu", 1)
 
 
 resource_scopes:
-    _cores="local",
     gpu="local",
 
 
