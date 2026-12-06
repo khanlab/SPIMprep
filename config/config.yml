@@ -49,6 +49,16 @@ basic_flatfield_corr:
     working_size: tile # tile: the sampled planes' own shape (full aspect, e.g. 640 x 109); or an int / [y, x]
     # smoothness_flatfield: unset = BaSiC's automatic value
 
+# per-tile intensity equalisation between registration and fusion: log gains per tile
+# (and channel) from all registered tile overlaps by least squares, applied to the
+# tiles during fusion (testing/basic_eval: seam mismatch is mostly per-tile gain)
+intensity_normalization:
+  enabled: True
+  mode: tile # tile (one gain per tile and channel) or tile_z (also per z chunk, smoothed along z)
+  z_step: 8 # planes sampled per z chunk
+  downsample: 4 # y/x downsampling of the overlap regions
+  max_abs_log_gain: 0.7 # clamp gains to [1/2, 2]
+
 multiview_stitcher:
   registration:
     registration_binning:

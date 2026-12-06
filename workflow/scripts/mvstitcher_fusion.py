@@ -89,11 +89,50 @@ with open(snakemake.input.metadata_json) as fp:
 reg_channel = metadata["channels"][snakemake.params.reg_channel_index]
 affines_npz = np.load(snakemake.input.affines)
 
+# per-tile intensity gains (estimate_tile_gains), applied lazily per chunk:
+# tile <- tile * exp(-log_gain[tile, channel, z])
+tile_scale = None
+if snakemake.input.get("gains"):
+    gz = np.load(snakemake.input.gains)
+    log_gains = gz["log_gains"]  # (tiles, channels, z_bins)
+    gain_tiles = [int(t) for t in gz["tiles"]]
+    zb = int(gz["z_bin_size"])
+    centers = gz["z_bin_starts"] + zb / 2.0
+    zz = np.arange(n_z)
+
+    def tile_scale(i_tile):
+        lg = log_gains[gain_tiles.index(int(i_tile))]  # (c, bins)
+        if lg.shape[1] > 1:
+            lg = np.stack([np.interp(zz, centers, lg[c]) for c in range(lg.shape[0])])
+            f = np.exp(-lg)[:, :, None, None]  # (c, z, 1, 1)
+        else:
+            f = np.exp(-lg[:, 0])[:, None, None, None]  # (c, 1, 1, 1)
+        return f.astype(np.float32)
+
+    print(
+        f"applying tile gains ({str(gz['mode'])}): range "
+        f"{np.exp(-log_gains.max()):.3f}-{np.exp(-log_gains.min()):.3f}",
+        flush=True,
+    )
+
+
+def tile_data(i_tile):
+    data = darr[i_tile]
+    if tile_scale is None:
+        return data
+    dtype = data.dtype
+    scaled = data.astype(np.float32) * tile_scale(i_tile)
+    if np.issubdtype(dtype, np.integer):
+        info = np.iinfo(dtype)
+        scaled = scaled.round().clip(info.min, info.max)
+    return scaled.astype(dtype)
+
+
 sims = []
 for i_tile in metadata["chunks"]:
     key = f"tile-{i_tile}_chan-{reg_channel}_z-0000"
     sim = si_utils.get_sim_from_array(
-        darr[i_tile],
+        tile_data(i_tile),
         dims=["c", "z", "y", "x"],
         scale={
             "z": metadata["physical_size_z"],

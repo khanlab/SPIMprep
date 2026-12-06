@@ -128,8 +128,87 @@ rule mvstitcher_reg_plots:
 ruleorder: mvstitcher_fusion > zarr_to_ome_zarr
 
 
+rule estimate_tile_gains:
+    """per-tile intensity gains from registered tile overlaps (least squares over
+    all overlapping pairs); applied to the tiles during fusion"""
+    input:
+        zarr=bids(
+            root=work,
+            subject="{subject}",
+            datatype="micr",
+            sample="{sample}",
+            acq="{acq}",
+            desc="{desc}".format(desc=get_fusion_input_desc()),
+            suffix="SPIM.zarr",
+        ),
+        metadata_json=rules.copy_blaze_metadata.output.metadata_json,
+        affines=bids(
+            root=work,
+            subject="{subject}",
+            datatype="micr",
+            sample="{sample}",
+            acq="{acq}",
+            desc="mvstitched{desc}".format(desc=get_fusion_input_desc()),
+            suffix="affines.npz",
+        ),
+    params:
+        opts=config.get("intensity_normalization", {}),
+        channels=get_stains,
+        reg_channel_index=1,
+    output:
+        gains=temp(
+            bids(
+                root=work,
+                subject="{subject}",
+                datatype="micr",
+                sample="{sample}",
+                acq="{acq}",
+                desc="mvstitched{desc}".format(desc=get_fusion_input_desc()),
+                suffix="tilegains.npz",
+            ),
+            group_jobs=True,
+        ),
+        qc=bids(
+            root="qc",
+            datatype="tile_gains",
+            subject="{subject}",
+            sample="{sample}",
+            acq="{acq}",
+            suffix="tilegains.json",
+        ),
+    benchmark:
+        bids(
+            root="benchmarks",
+            datatype="estimate_tile_gains",
+            subject="{subject}",
+            sample="{sample}",
+            acq="{acq}",
+            suffix="benchmark.tsv",
+        )
+    log:
+        bids(
+            root="logs",
+            datatype="estimate_tile_gains",
+            subject="{subject}",
+            sample="{sample}",
+            acq="{acq}",
+            suffix="log.txt",
+        ),
+    threads: 32
+    resources:
+        mem_mb=32000,
+        runtime=60,
+    group:
+        "preproc"
+    container:
+        None
+    script:
+        "../scripts/estimate_tile_gains.py"
+
+
 rule mvstitcher_fusion:
     input:
+        unpack(get_tile_gains_input),
         **get_storage_creds(),
         zarr=bids(
             root=work,
