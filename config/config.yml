@@ -39,9 +39,14 @@ basic_flatfield_corr:
   device: auto # BaSiCPy>=2 (pytorch) device: auto (cuda if available), cuda or cpu
   downsample: 4 # block-average sampled planes by this factor before fitting
   out_chunks: [256, 256, 256] # zyx chunks of flatfield-corrected zarr (used as input for fusion)
+  # BaSiCPy options; chosen with testing/basic_eval (AS296F1, CD31 + Abeta, held-out
+  # planes): full tile aspect + darkfield halved the corrected tile-overlap mismatch
+  # at the long-axis (y) seams vs the previous settings (working_size 128,
+  # smoothness 1.0, no darkfield): CD31 5.6% -> 3.1%, Abeta 3.2% -> 1.5% (median)
   fitting_opts:
-    get_darkfield: False # BaSiCPy 2: darkfield estimation diverged to NaN on this data (falls back automatically if True)
-    smoothness_flatfield: 1.0
+    get_darkfield: True # with fitting_mode approximate, max_iterations is raised above the number of images (BaSiCPy #175: otherwise NaN); falls back to no darkfield if the fit is non-finite
+    working_size: tile # tile: the sampled planes' own shape (full aspect, e.g. 640 x 109); or an int / [y, x]
+    # smoothness_flatfield: unset = BaSiC's automatic value (forcing 1.0 over-smoothed)
 
 multiview_stitcher:
   registration:
