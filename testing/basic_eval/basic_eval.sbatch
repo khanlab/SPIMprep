@@ -11,6 +11,8 @@
 set -euo pipefail
 REPO=$1; SAMPLES=$2; SUBJ=$3; ACQ=$4; OUT=$5; CONFIGS=$6; shift 6
 CHANNELS=${@:-1 0}
+# fail fast (before the ~30 min import) if the configs file is missing or invalid
+python -c "import json, sys; json.load(open(sys.argv[1]))" "$CONFIGS"
 WORK=/tmp/basiceval_$SLURM_JOB_ID; ROOT=$OUT/prep_bids
 mkdir -p $OUT; cd $REPO
 B=sub-${SUBJ}_sample-brain_acq-${ACQ}
