@@ -1,0 +1,64 @@
+[
+ {
+  "name": "old_default",
+  "n_images": 5000,
+  "downsample": 4,
+  "basic": {
+   "get_darkfield": false,
+   "smoothness_flatfield": 1.0
+  },
+  "zero_pad_bug": true
+ },
+ {
+  "name": "tile",
+  "n_images": 5000,
+  "downsample": 4,
+  "basic": {
+   "get_darkfield": false,
+   "working_size": [
+    640,
+    109
+   ]
+  }
+ },
+ {
+  "name": "tile_tissue",
+  "n_images": 5000,
+  "downsample": 4,
+  "basic": {
+   "get_darkfield": false,
+   "working_size": [
+    640,
+    109
+   ]
+  },
+  "tissue_weight": true
+ },
+ {
+  "name": "tile_dark",
+  "n_images": 5000,
+  "downsample": 4,
+  "basic": {
+   "get_darkfield": true,
+   "working_size": [
+    640,
+    109
+   ],
+   "max_iterations": 6000
+  }
+ },
+ {
+  "name": "tile_dark_tissue",
+  "n_images": 5000,
+  "downsample": 4,
+  "basic": {
+   "get_darkfield": true,
+   "working_size": [
+    640,
+    109
+   ],
+   "max_iterations": 6000
+  },
+  "tissue_weight": true
+ }
+]
