@@ -82,6 +82,27 @@ def get_extension_ome_zarr():
             return "ome.zarr"
 
 
+def get_fusion_input_desc():
+    return "flatcorr" if config["basic_flatfield_corr"]["enabled"] else "raw"
+
+
+def get_tile_gains_input(wildcards):
+    """tile gains for fusion (empty if intensity normalisation is disabled)"""
+    if not config.get("intensity_normalization", {}).get("enabled", False):
+        return {}
+    return {
+        "gains": bids(
+            root=work,
+            subject="{subject}",
+            datatype="micr",
+            sample="{sample}",
+            acq="{acq}",
+            desc="mvstitched{desc}".format(desc=get_fusion_input_desc()),
+            suffix="tilegains.npz",
+        ).format(**wildcards)
+    }
+
+
 # GPU / CPU mode
 def use_gpu():
     """config gpu: auto (GPU if cupy is installed in this environment, i.e.
