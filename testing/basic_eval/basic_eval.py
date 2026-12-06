@@ -240,6 +240,45 @@ def evaluate(eval_imgs, flat, dark, label="", c=0, thr=None):
     return res, xp
 
 
+def tile_groups(mode):
+    """Map tile -> group id. mode: 'row' (tile row = position along the light-sheet
+    / long tile axis), 'col', or 'colblock:N' / 'rowblock:N' (blocks of N)."""
+    kind, _, nblk = mode.partition(":")
+    nblk = int(nblk) if nblk else 1
+    g = {}
+    for t in tiles:
+        r, cc = row_index[pos[t][0]], col_index[pos[t][1]]
+        g[t] = (r if kind.startswith("row") else cc) // nblk
+    return g
+
+
+def fit_one(imgs, cfg, kw):
+    """Fit one BaSiC model; return full-size flatfield, darkfield, smoothness."""
+    from skimage.transform import resize
+
+    b = BaSiC(device=cfg.get("device", device), **kw)
+    weight = None
+    if cfg.get("tissue_weight"):
+        from scipy import ndimage as ndi
+        from skimage.filters import threshold_otsu
+
+        sm = ndi.gaussian_filter(imgs, (0, 2, 2))
+        weight = (sm > threshold_otsu(sm[:, ::4, ::4])).astype(np.float32)
+    b.fit(imgs, fitting_weight=weight)
+    flat = b.flatfield.astype(np.float32)
+    dark = (
+        b.darkfield.astype(np.float32)
+        if kw.get("get_darkfield")
+        else np.zeros_like(flat)
+    )
+    if not np.all(np.isfinite(flat)):
+        raise RuntimeError("non-finite flatfield")
+    if flat.shape != (n_y, n_x):
+        flat = resize(flat, (n_y, n_x), order=1, preserve_range=True).astype(np.float32)
+        dark = resize(dark, (n_y, n_x), order=1, preserve_range=True).astype(np.float32)
+    return flat, dark, float(getattr(b, "_smoothness_flatfield", np.nan))
+
+
 configs = json.load(open(a.configs))
 fields = [
     "channel",
@@ -305,6 +344,43 @@ for c in a.channels:
         row = dict(
             channel=c, name=cfg["name"], n_images=n, downsample=f, basic=json.dumps(kw)
         )
+        if cfg.get("group_by"):
+            try:
+                t0 = time.time()
+                groups = tile_groups(cfg["group_by"])
+                flat = np.ones((n_tiles, n_y, n_x), np.float32)
+                dark = np.zeros((n_tiles, n_y, n_x), np.float32)
+                sms = []
+                for gid in sorted(set(groups.values())):
+                    members = {t for t, gg in groups.items() if gg == gid}
+                    idx = [(t, z) for t, z in train_idx if tiles[t] in members][:n]
+                    gimgs = load_many(idx, c, f, zp)
+                    fl, dk, sm = fit_one(gimgs, cfg, kw)
+                    sms.append(sm)
+                    for t in members:
+                        flat[tiles.index(t)], dark[tiles.index(t)] = fl, dk
+                    print(
+                        f"  group {gid}: {len(members)} tiles, {len(idx)} planes, "
+                        f"flatfield {fl.min():.3f}-{fl.max():.3f}",
+                        flush=True,
+                    )
+                row["fit_s"] = round(time.time() - t0, 1)
+                row["smoothness_used"] = float(np.mean(sms))
+                row["flatfield_range"] = f"{flat.min():.3f}-{flat.max():.3f}"
+                r, xp = evaluate(eval_imgs, flat, dark, cfg["name"], c, thr)
+                row.update(r)
+                profiles[(c, cfg["name"])] = xp
+                np.savez_compressed(
+                    f"{a.out_prefix}_model_c{c}_{cfg['name']}.npz",
+                    flatfield=flat[:: max(1, n_tiles // 8)],
+                    darkfield=dark[:: max(1, n_tiles // 8)],
+                )
+            except Exception as e:
+                row["error"] = f"{type(e).__name__}: {e}"[:200]
+            print(c, row, flush=True)
+            w.writerow(row)
+            out.flush()
+            continue
         try:
             t0 = time.time()
             b = BaSiC(device=cfg.get("device", device), **kw)
