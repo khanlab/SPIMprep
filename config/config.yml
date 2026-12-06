@@ -20,7 +20,7 @@ output_formats:
 imaris:
   n_workers: 32 # processes reading + compressing the full-resolution level
   slab_z: 256 # z-planes per pass (multiple of 64); memory ~ slab_z * Y * X * 2 bytes
-  stage_locally: False # True: write the .ims in work, then copy to root (AS296F1, 441 GB: 29 min write + 24 min copy vs 47 min writing directly to NFS)
+  stage_locally: True # write the .ims in work (local disk), then copy to root. AS296F1 in the pipeline (fused zarr on /tmp): 20.5 min + 24.6 min copy = 45 min staged vs 51 min written directly to NFS; standalone from a zarr on NFS, direct was faster (47 vs 54 min)
   mem_mb: 128000
 
 #total resources available, used to set rule resources

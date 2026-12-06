@@ -47,7 +47,7 @@ rule ome_zarr_to_imaris:
         channel_colors=get_imaris_channel_colors,
         staging_dir=lambda wildcards: (
             os.path.join(work, "ims_staging")
-            if work and config["imaris"].get("stage_locally", False)
+            if work and config["imaris"].get("stage_locally", True)
             else None
         ),
         n_workers=config["imaris"]["n_workers"],
