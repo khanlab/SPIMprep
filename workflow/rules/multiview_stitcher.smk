@@ -67,9 +67,9 @@ rule mvstitcher_registration:
             desc="{desc}",
             suffix="log.txt",
         ),
-    threads: config["total_cores"]
+    threads: 48  # measured 32-37 busy cores
     resources:
-        mem_mb=128000,
+        mem_mb=48000,  # measured 20 GB PSS
         runtime=240,
     group:
         "preproc"
@@ -205,7 +205,8 @@ rule mvstitcher_fusion:
             acq="{acq}",
             suffix="log.txt",
         ),
-    threads: config["total_cores"]
+    # GPU: 32 workers (L40S memory limit), ~30 busy cores; CPU: one worker per core
+    threads: by_fusion_backend(32, 128)
     resources:
         mem_mb=get_fusion_mem_mb,
         runtime=480,

@@ -251,9 +251,9 @@ rule tif_to_zarr_gcs:
             acq="{acq}",
             suffix="log.txt",
         ),
-    threads: int(config["total_mem_mb"] / 8000)  # this is memory-limited -- seems to need ~8000mb for each thread, so threads=total_mem_mb / 8000 
+    threads: 62  # memory-limited, ~8000 MB per thread (not benchmarked)
     resources:
-        mem_mb=config["total_mem_mb"],
+        mem_mb=500000,
         runtime=360,
     group:
         "preproc"
@@ -310,7 +310,7 @@ rule bioformats_to_zarr:
         ),
     threads: 16
     resources:
-        mem_mb=config["total_mem_mb"],  # TODO update this, along with threads.. 
+        mem_mb=500000,  # not benchmarked
         runtime=360,
         disk_mb=1000000,  #1TB
     group:
@@ -367,7 +367,7 @@ rule concat_tiles:
         ),
     threads: 32
     resources:
-        mem_mb=config["total_mem_mb"],
+        mem_mb=500000,  # not benchmarked
         runtime=240,
         disk_mb=1000000,  #1TB
     group:
@@ -424,7 +424,7 @@ rule blaze_tif_to_zarr:
         ),
     threads: config["import_blaze"].get("threads", 64)  # I/O bound; many concurrent NFS streams
     resources:
-        mem_mb=64000,
+        mem_mb=32000,  # measured 11-16 GB PSS, 7-14 busy cores
         runtime=240,
         disk_mb=1000000,
     group:

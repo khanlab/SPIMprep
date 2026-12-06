@@ -38,9 +38,11 @@ rule ome_zarr_to_imaris:
         "preproc"
     container:
         None
-    threads: config["total_cores"]
+    threads: 32  # n_workers processes + threads; measured ~20 busy cores
     resources:
-        mem_mb=config["imaris"]["mem_mb"],
+        # measured 136 GB PSS peak (AS296F1, 10000 x 7160 px planes); scales with
+        # slab_z * Y * X (the full-resolution slab is held in shared memory)
+        mem_mb=192000,
         runtime=480,
     params:
         channel_names=get_stains,
