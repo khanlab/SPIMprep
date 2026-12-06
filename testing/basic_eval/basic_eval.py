@@ -42,6 +42,12 @@ ap.add_argument(
 )
 ap.add_argument("--workers", type=int, default=32)
 ap.add_argument(
+    "--affines",
+    help="registration affines (npz, tile_<i> 4x4 in physical units, as written by "
+    "mvstitcher_registration): align overlaps with registered instead of stage "
+    "positions, and write per-pair signed seam ratios to OUT_PREFIX_pairs.csv",
+)
+ap.add_argument(
     "--zero-pad-bug",
     action="store_true",
     help="reproduce the old block_reduce zero padding of non-divisible tile edges",
@@ -75,6 +81,30 @@ for t, (yy, xx) in pos.items():
     if len(nxt) and (nxt[0], xx) in by_pos:
         pairs.append((t, by_pos[(nxt[0], xx)], "y", yy + n_y - nxt[0]))
 print(f"{n_tiles} tiles, {len(pairs)} neighbour pairs, device {device}", flush=True)
+
+# registered relative offsets (pixels) of tile b with respect to tile a
+reg_offsets = {}
+if a.affines:
+    aff = np.load(a.affines)
+    vz = float(md["physical_size_z"])
+    for ta, tb, axis, ov in pairs:
+        d = (aff[f"tile_{tb}"][:3, 3] - aff[f"tile_{ta}"][:3, 3]) / np.array(
+            [vz, vy, vx]
+        )
+        oy = int(round(pos[tb][0] - pos[ta][0] + d[1]))
+        ox = int(round(pos[tb][1] - pos[ta][1] + d[2]))
+        reg_offsets[(ta, tb)] = (oy, ox, float(d[0]))
+    shifts = np.array([v[:2] for v in reg_offsets.values()]) - np.array(
+        [(pos[tb][0] - pos[ta][0], pos[tb][1] - pos[ta][1]) for ta, tb, _, _ in pairs]
+    )
+    print(
+        f"registered vs stage offsets (px): median |dy| {np.median(np.abs(shifts[:, 0])):.1f}, "
+        f"|dx| {np.median(np.abs(shifts[:, 1])):.1f}",
+        flush=True,
+    )
+row_index = {r: i for i, r in enumerate(rows)}
+col_index = {c: i for i, c in enumerate(cols)}
+pair_rows = []  # per-pair signed seam ratios (registered alignment)
 
 rng = np.random.default_rng(0)
 eval_z = np.sort(
@@ -112,7 +142,64 @@ def load_many(idx, c, f, zero_pad=False):
     )
 
 
-def evaluate(eval_imgs, flat, dark):
+def evaluate_registered(corr, raw, label, c, thr):
+    """Signed log(a/b) of smoothed, registered overlaps, over pixels that are
+    tissue in both tiles (mask from the raw images, so every config is scored on
+    the same pixels)."""
+    from scipy import ndimage as ndi
+
+    out = {"x": [], "y": []}
+    for zi in range(corr.shape[0]):
+        for ta, tb, axis, _ in pairs:
+            oy, ox, dz = reg_offsets[(ta, tb)]
+            r0, r1 = max(0, oy), min(n_y, oy + n_y)
+            c0, c1 = max(0, ox), min(n_x, ox + n_x)
+            if r1 - r0 < 16 or c1 - c0 < 16:
+                continue
+            ia, ib = tiles.index(ta), tiles.index(tb)
+            sa = ndi.gaussian_filter(corr[zi, ia, r0:r1, c0:c1], 3)
+            sb = ndi.gaussian_filter(
+                corr[zi, ib, r0 - oy : r1 - oy, c0 - ox : c1 - ox], 3
+            )
+            ra = ndi.gaussian_filter(raw[zi, ia, r0:r1, c0:c1], 3)
+            rb = ndi.gaussian_filter(
+                raw[zi, ib, r0 - oy : r1 - oy, c0 - ox : c1 - ox], 3
+            )
+            m = (ra > thr) & (rb > thr) & (sa > 0) & (sb > 0)
+            m[:4] = m[-4:] = False
+            m[:, :4] = m[:, -4:] = False
+            if m.sum() < 200:
+                continue
+            lr = float(np.median(np.log(sa[m] / sb[m])))
+            out[axis].append(lr)
+            pair_rows.append(
+                dict(
+                    channel=c,
+                    config=label,
+                    z=int(eval_z[zi]),
+                    tile_a=ta,
+                    tile_b=tb,
+                    axis=axis,
+                    row_a=row_index[pos[ta][0]],
+                    col_a=col_index[pos[ta][1]],
+                    row_b=row_index[pos[tb][0]],
+                    col_b=col_index[pos[tb][1]],
+                    overlap_px=(r1 - r0) if axis == "y" else (c1 - c0),
+                    dz_px=round(dz, 2),
+                    n_px=int(m.sum()),
+                    signed_logratio=lr,
+                )
+            )
+    res = {}
+    for ax_name, v in out.items():
+        v = np.abs(np.array(v))
+        res[f"reg_{ax_name}_n"] = int(v.size)
+        res[f"reg_{ax_name}_median"] = float(np.median(v)) if v.size else np.nan
+        res[f"reg_{ax_name}_p90"] = float(np.percentile(v, 90)) if v.size else np.nan
+    return res
+
+
+def evaluate(eval_imgs, flat, dark, label="", c=0, thr=None):
     """eval_imgs: (n_eval_z, n_tiles, Y, X) full resolution."""
     corr = (eval_imgs - dark) / flat
     mean_img = corr.mean(axis=(0, 1))
@@ -143,6 +230,8 @@ def evaluate(eval_imgs, flat, dark):
         res[f"seam_{ax_name}_n"] = int(dd.size)
         res[f"seam_{ax_name}_median"] = float(np.median(dd)) if dd.size else np.nan
         res[f"seam_{ax_name}_p90"] = float(np.percentile(dd, 90)) if dd.size else np.nan
+    if reg_offsets:
+        res.update(evaluate_registered(corr, eval_imgs, label, c, thr))
     res.update(
         seam_n=int(d.size),
         seam_logratio_median=float(np.median(d)) if d.size else np.nan,
@@ -172,6 +261,12 @@ fields = [
     "seam_y_n",
     "seam_y_median",
     "seam_y_p90",
+    "reg_x_n",
+    "reg_x_median",
+    "reg_x_p90",
+    "reg_y_n",
+    "reg_y_median",
+    "reg_y_p90",
     "flatfield_range",
     "error",
 ]
@@ -188,7 +283,12 @@ for c in a.channels:
         f"channel {c}: loaded eval planes {eval_imgs.shape} in {time.time() - t0:.0f}s",
         flush=True,
     )
-    r, xp = evaluate(eval_imgs, np.ones((n_y, n_x), np.float32), 0.0)
+    from skimage.filters import threshold_otsu
+
+    # tissue / background threshold for this channel (raw intensities)
+    thr = float(threshold_otsu(eval_imgs[:, :, ::8, ::8]))
+    print(f"channel {c}: tissue threshold (Otsu) {thr:.0f}", flush=True)
+    r, xp = evaluate(eval_imgs, np.ones((n_y, n_x), np.float32), 0.0, "none", c, thr)
     w.writerow(dict(channel=c, name="none", **r))
     out.flush()
     profiles[(c, "none")] = xp
@@ -209,7 +309,15 @@ for c in a.channels:
             t0 = time.time()
             b = BaSiC(device=cfg.get("device", device), **kw)
             weight = None
-            if cfg.get("autosegment_weight"):
+            if cfg.get("tissue_weight"):
+                # tissue mask per image: smoothed plane above the Otsu threshold
+                from scipy import ndimage as ndi
+                from skimage.filters import threshold_otsu
+
+                sm = ndi.gaussian_filter(imgs, (0, 2, 2))
+                weight = (sm > threshold_otsu(sm[:, ::4, ::4])).astype(np.float32)
+                print(f"tissue weight: {weight.mean():.2f} of pixels", flush=True)
+            elif cfg.get("autosegment_weight"):
                 # tissue mask per image (Otsu-like: above the 60th percentile of the sample)
                 weight = (imgs > np.percentile(imgs, 60)).astype(np.float32)
             if cfg.get("autotune") == "hillclimbing":
@@ -244,7 +352,7 @@ for c in a.channels:
                     np.float32
                 )
             row["flatfield_range"] = f"{flat.min():.3f}-{flat.max():.3f}"
-            r, xp = evaluate(eval_imgs, flat, dark)
+            r, xp = evaluate(eval_imgs, flat, dark, cfg["name"], c, thr)
             row.update(r)
             profiles[(c, cfg["name"])] = xp
             np.savez_compressed(
@@ -258,6 +366,11 @@ for c in a.channels:
         w.writerow(row)
         out.flush()
 out.close()
+if pair_rows:
+    with open(a.out_prefix + "_pairs.csv", "w", newline="") as fp:
+        pw = csv.DictWriter(fp, fieldnames=list(pair_rows[0].keys()))
+        pw.writeheader()
+        pw.writerows(pair_rows)
 np.savez_compressed(
     a.out_prefix + "_xprofiles.npz",
     **{f"c{c}_{n}": v for (c, n), v in profiles.items()},
