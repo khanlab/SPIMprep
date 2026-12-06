@@ -69,6 +69,19 @@ basicpy = "==2.0.0"
 # no gpu-cuda12 extra: cupy comes from conda-forge
 multiview-stitcher = "==0.1.64"
 
+# flatfield correction and fusion on CPU (same versions as the gpu feature, no CUDA)
+[feature.stitch-cpu]
+platforms = ["linux-64"]
+
+[feature.stitch-cpu.dependencies]
+pytorch-cpu = "*"
+scikit-image = "*"
+scipy = "<1.13" # required by basicpy 2.0.0
+
+[feature.stitch-cpu.pypi-dependencies]
+basicpy = "==2.0.0"
+multiview-stitcher = "==0.1.64"
+
 [feature.dev.dependencies]
 black   = "*"
 isort   = "*"
@@ -76,13 +89,13 @@ snakefmt = "*"
 pytest  = "*"
 
 [environments.default]
-features = ["runtime", "cpu"]
+features = ["runtime", "cpu", "stitch-cpu"]
 
 [environments.gpu]
 features = ["runtime", "gpu"]
 
 [environments.dev]
-features = ["runtime", "dev", "cpu"]
+features = ["runtime", "dev", "cpu", "stitch-cpu"]
 
 [environments.dev-only]
 features = ["dev", "cpu"]

@@ -9,8 +9,16 @@ remote_creds: '~/.config/gcloud/application_default_credentials.json' #this is n
 use_zipstore: False #if True, produce SPIM.ome.zarr.zip instead of SPIM.ome.zarr
 
 #total resources available, used to set rule resources
-total_cores: 32 
-total_mem_mb: 500000 
+# cores and memory of one node (rri-cbs h nodes: 128 cores, 515 GB): rules use up to
+# these, and with a cluster executor each group job is packed to fit within them
+total_cores: 128
+total_mem_mb: 500000
+
+# GPU use: auto (GPU if the environment has cupy, i.e. the `gpu` pixi env; CPU
+# otherwise, e.g. the `default` env), true or false. Sets the BaSiC device and the
+# fusion backend/workers when those are `auto`, and the GPU requests of those rules.
+gpu: auto
+
 
 #import wildcards:  tilex, tiley, channel, zslice (and prefix - unused)
 import_blaze:
@@ -49,8 +57,8 @@ multiview_stitcher:
       x: 4
   n_parallel_pairwise_regs: 64 # pairwise regs run concurrently (38 pairs for 24 tiles: 8 -> 35 min, all -> 12 min at binning 2, 70 s at binning 4)
   fusion:
-    backend: cupy # cupy (GPU, needs multiview-stitcher[gpu-cuda12]) or numpy (CPU)
-    n_workers: 32 # number of output blocks fused concurrently (cupy: ~0.5GB GPU mem each; 64 OOMs on 46GB L40S)
+    backend: auto # auto (from `gpu`), cupy (GPU) or numpy (CPU)
+    n_workers: auto # output blocks fused concurrently; auto: 32 on GPU (~0.5GB GPU mem each; 64 OOMs on 46GB L40S), one per core on CPU
     pool: processes # processes or threads (threads do not scale: zarr-python 3 I/O is serialised per process)
     output_chunksize: 
       t: 1

@@ -21,7 +21,9 @@ in_zarr = snakemake.input.zarr
 channel = int(snakemake.params.channel)
 max_n_images = int(snakemake.params.max_n_images)
 device = snakemake.params.get("device", "auto")
-if device == "auto":
+if device == "auto" or (device == "cuda" and not torch.cuda.is_available()):
+    if device == "cuda":
+        print("CUDA requested but not available, fitting BaSiC on cpu")
     device = "cuda" if torch.cuda.is_available() else "cpu"
 # pre-downsampling factor (y,x) applied before fitting; BaSiC then resizes
 # to its working_size internally, so this only reduces I/O->GPU transfer
