@@ -29,6 +29,25 @@ samples = pd.read_csv(config["samples"], sep="\t", dtype=dtype)
 include: "rules/common.smk"
 
 
+# With a cluster executor (e.g. --executor slurm, no --cores), give each group
+# job (one subject) its own pool of one GPU, so the GPU rules of a group run one
+# after another on that GPU instead of the group requesting several GPUs. The
+# pool is per group (scope: local), so subjects still run concurrently. Cores
+# and memory are set per rule (see the rules), not as global totals.
+# (The executor plugin is not known yet when the Snakefile is parsed; cluster
+# submission is recognised by --jobs/_nodes being set without --cores.)
+if (
+    workflow.global_resources.get("_cores") is None
+    and workflow.global_resources.get("_nodes") is not None
+    and "gpu" not in workflow.global_resources
+):
+    workflow.register_resource("gpu", 1)
+
+
+resource_scopes:
+    gpu="local",
+
+
 rule all:
     input:
         get_all_targets(),

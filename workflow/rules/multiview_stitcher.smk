@@ -17,26 +17,35 @@ rule mvstitcher_registration:
         registration_opts=config["multiview_stitcher"]["registration"],
         fusion_opts=config["multiview_stitcher"]["fusion"],
         reg_channel_index=1,  #later can make this a parameter chosen based on stains
+        n_parallel_pairwise_regs=config["multiview_stitcher"].get(
+            "n_parallel_pairwise_regs", 64
+        ),
         uri=get_output_ome_zarr_uri(),
         storage_provider_settings=workflow.storage_provider_settings,
     output:
-        affines=bids(
-            root=work,
-            subject="{subject}",
-            datatype="micr",
-            sample="{sample}",
-            acq="{acq}",
-            desc="mvstitched{desc}",
-            suffix="affines.npz",
+        affines=temp(
+            bids(
+                root=work,
+                subject="{subject}",
+                datatype="micr",
+                sample="{sample}",
+                acq="{acq}",
+                desc="mvstitched{desc}",
+                suffix="affines.npz",
+            ),
+            group_jobs=True,
         ),
-        reg_result_pkl=bids(
-            root=work,
-            subject="{subject}",
-            datatype="micr",
-            sample="{sample}",
-            acq="{acq}",
-            desc="mvstitched{desc}",
-            suffix="regresult.pkl",
+        reg_result_pkl=temp(
+            bids(
+                root=work,
+                subject="{subject}",
+                datatype="micr",
+                sample="{sample}",
+                acq="{acq}",
+                desc="mvstitched{desc}",
+                suffix="regresult.pkl",
+            ),
+            group_jobs=True,
         ),
     benchmark:
         bids(
@@ -58,9 +67,9 @@ rule mvstitcher_registration:
             desc="{desc}",
             suffix="log.txt",
         ),
-    threads: config["total_cores"]
+    threads: 48  # measured 32-37 busy cores
     resources:
-        mem_mb=config["total_mem_mb"],
+        mem_mb=48000,  # measured 20 GB PSS
         runtime=240,
     group:
         "preproc"
@@ -149,6 +158,18 @@ rule mvstitcher_fusion:
         channels=get_stains,
         registration_opts=config["multiview_stitcher"]["registration"],
         fusion_opts=config["multiview_stitcher"]["fusion"],
+        backend=get_fusion_backend(),
+        n_workers=get_fusion_n_workers,
+        # throughput / GPU utilisation summary, next to the benchmark file
+        stats_json=bids(
+            root="benchmarks",
+            datatype="mvstitcher_fusion",
+            subject="{subject}",
+            sample="{sample}",
+            acq="{acq}",
+            backend=get_fusion_backend(),
+            suffix="fusionstats.json",
+        ),
         reg_channel_index=1,  #later can make this a parameter chosen based on stains
         uri=get_output_ome_zarr_uri(),
         storage_provider_settings=workflow.storage_provider_settings,
@@ -161,6 +182,7 @@ rule mvstitcher_fusion:
             subject="{subject}",
             sample="{sample}",
             acq="{acq}",
+            backend=get_fusion_backend(),
             suffix="benchmark.tsv",
         )
     log:
@@ -172,10 +194,13 @@ rule mvstitcher_fusion:
             acq="{acq}",
             suffix="log.txt",
         ),
-    threads: 128
+    # GPU: 32 workers (L40S memory limit), ~30 busy cores; CPU: one worker per core
+    threads: by_fusion_backend(32, 128)
     resources:
-        mem_mb=config["total_mem_mb"],
+        mem_mb=get_fusion_mem_mb,
         runtime=480,
+        gpu=1 if get_fusion_backend() == "cupy" else 0,
+        tasks_per_gpu=0,
     group:
         "preproc"
     container:

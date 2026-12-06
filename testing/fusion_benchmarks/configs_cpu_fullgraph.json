@@ -1,0 +1,46 @@
+[
+ {
+  "name": "fg_cpu_w128",
+  "backend": "numpy",
+  "n_workers": 128,
+  "out_chunks": [
+   256,
+   256,
+   256
+  ],
+  "dispatch": "initializer"
+ },
+ {
+  "name": "fg_cpu_w128_pertask",
+  "backend": "numpy",
+  "n_workers": 128,
+  "out_chunks": [
+   256,
+   256,
+   256
+  ],
+  "dispatch": "per_task"
+ },
+ {
+  "name": "fg_cpu_w96",
+  "backend": "numpy",
+  "n_workers": 96,
+  "out_chunks": [
+   256,
+   256,
+   256
+  ],
+  "dispatch": "initializer"
+ },
+ {
+  "name": "fg_cpu_w64",
+  "backend": "numpy",
+  "n_workers": 64,
+  "out_chunks": [
+   256,
+   256,
+   256
+  ],
+  "dispatch": "initializer"
+ }
+]

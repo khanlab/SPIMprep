@@ -15,6 +15,8 @@ rule fit_basic_flatfield_corr:
         channel=lambda wildcards: get_stains(wildcards).index(wildcards.stain),
         max_n_images=config["basic_flatfield_corr"]["max_n_images"],
         basic_opts=config["basic_flatfield_corr"]["fitting_opts"],
+        device=get_basic_device(),
+        downsample=config["basic_flatfield_corr"].get("downsample", 4),
     output:
         model_dir=temp(
             directory(
@@ -27,12 +29,16 @@ rule fit_basic_flatfield_corr:
                     stain="{stain}",
                     suffix="basicmodel",
                 )
-            )
+            ),
+            group_jobs=True,
         ),
     resources:
         runtime=90,
-        mem_mb=64000,
-    threads: 8
+        # measured (5000 planes, working_size 128): 9 GB PSS; GPU 0.4 busy cores, CPU 13
+        mem_mb=by_basic_device(16000, 32000),
+        gpu=1 if get_basic_device() != "cpu" else 0,
+        tasks_per_gpu=0,
+    threads: by_basic_device(8, 16)
     benchmark:
         bids(
             root="benchmarks",
@@ -41,6 +47,7 @@ rule fit_basic_flatfield_corr:
             sample="{sample}",
             acq="{acq}",
             stain="{stain}",
+            device=get_basic_device(),
             suffix="benchmark.tsv",
         )
     log:
@@ -81,7 +88,7 @@ rule apply_basic_flatfield_corr:
             allow_missing=True,
         ),
     params:
-        out_chunks=[256, 256, 256],
+        out_chunks=config["basic_flatfield_corr"].get("out_chunks", [256, 256, 256]),
     output:
         zarr=temp(
             directory(
@@ -94,7 +101,8 @@ rule apply_basic_flatfield_corr:
                     desc="flatcorr",
                     suffix="SPIM.zarr",
                 )
-            )
+            ),
+            group_jobs=True,
         ),
     benchmark:
         bids(
@@ -116,9 +124,9 @@ rule apply_basic_flatfield_corr:
         ),
     resources:
         runtime=60,
-        mem_mb=32000,
+        mem_mb=96000,  # measured 65 GB PSS
         disk_mb=1000000,  #1TB
-    threads: 32
+    threads: 48  # measured 41-47 busy cores
     group:
         "preproc"
     conda:

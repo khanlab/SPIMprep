@@ -82,6 +82,58 @@ def get_extension_ome_zarr():
             return "ome.zarr"
 
 
+# GPU / CPU mode
+def use_gpu():
+    """config gpu: auto (GPU if cupy is installed in this environment, i.e.
+    the gpu pixi env), true or false."""
+    import importlib.util
+
+    mode = config.get("gpu", "auto")
+    if str(mode).lower() == "auto":
+        return importlib.util.find_spec("cupy") is not None
+    return bool(mode)
+
+
+def get_basic_device():
+    device = config["basic_flatfield_corr"].get("device", "auto")
+    if device == "auto":
+        return "cuda" if use_gpu() else "cpu"
+    return device
+
+
+def get_fusion_backend():
+    backend = config["multiview_stitcher"]["fusion"].get("backend", "auto")
+    if backend == "auto":
+        return "cupy" if use_gpu() else "numpy"
+    return backend
+
+
+def get_fusion_n_workers(wildcards, threads):
+    n = config["multiview_stitcher"]["fusion"].get("n_workers", "auto")
+    if n == "auto":
+        # GPU: limited by GPU memory (~0.5 GB per block worker on a 46 GB L40S);
+        # CPU: one worker per core
+        return 32 if get_fusion_backend() == "cupy" else threads
+    return int(n)
+
+
+# Per-rule cores/memory by mode, from whole-brain benchmarks (AS296F1, 80 tiles,
+# 3 x 2501 x 10000 x 7160): mean busy cores / peak PSS per step, plus headroom.
+def by_basic_device(gpu_value, cpu_value):
+    return gpu_value if get_basic_device() != "cpu" else cpu_value
+
+
+def by_fusion_backend(gpu_value, cpu_value):
+    return gpu_value if get_fusion_backend() == "cupy" else cpu_value
+
+
+def get_fusion_mem_mb(wildcards, threads):
+    """GPU (32 workers): 17 GB PSS measured. CPU: 162 GB PSS with 128 workers."""
+    if get_fusion_backend() == "cupy":
+        return 64000
+    return 32000 + 1500 * get_fusion_n_workers(wildcards, threads)
+
+
 # targets
 def get_all_targets():
     targets = []
