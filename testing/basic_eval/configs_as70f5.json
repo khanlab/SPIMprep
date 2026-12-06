@@ -1,0 +1,69 @@
+[
+ {
+  "name": "old_default",
+  "n_images": 5000,
+  "downsample": 4,
+  "basic": {
+   "get_darkfield": false,
+   "smoothness_flatfield": 1.0
+  },
+  "zero_pad_bug": true
+ },
+ {
+  "name": "old_fixed",
+  "n_images": 5000,
+  "downsample": 4,
+  "basic": {
+   "get_darkfield": false,
+   "smoothness_flatfield": 1.0
+  }
+ },
+ {
+  "name": "tile",
+  "n_images": 5000,
+  "downsample": 4,
+  "basic": {
+   "get_darkfield": false,
+   "working_size": [
+    640,
+    109
+   ]
+  }
+ },
+ {
+  "name": "tile_dark",
+  "n_images": 5000,
+  "downsample": 4,
+  "basic": {
+   "get_darkfield": true,
+   "working_size": [
+    640,
+    109
+   ],
+   "max_iterations": 6000
+  }
+ },
+ {
+  "name": "tile_dark_s1",
+  "n_images": 5000,
+  "downsample": 4,
+  "basic": {
+   "get_darkfield": true,
+   "working_size": [
+    640,
+    109
+   ],
+   "max_iterations": 6000,
+   "smoothness_flatfield": 1.0
+  }
+ },
+ {
+  "name": "dark128",
+  "n_images": 5000,
+  "downsample": 4,
+  "basic": {
+   "get_darkfield": true,
+   "max_iterations": 6000
+  }
+ }
+]
