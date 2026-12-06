@@ -1,0 +1,68 @@
+[
+ {
+  "name": "fg_gpu_w32",
+  "backend": "cupy",
+  "n_workers": 32,
+  "out_chunks": [
+   256,
+   256,
+   256
+  ],
+  "dispatch": "initializer"
+ },
+ {
+  "name": "fg_gpu_w32_pertask",
+  "backend": "cupy",
+  "n_workers": 32,
+  "out_chunks": [
+   256,
+   256,
+   256
+  ],
+  "dispatch": "per_task"
+ },
+ {
+  "name": "fg_gpu_w48",
+  "backend": "cupy",
+  "n_workers": 48,
+  "out_chunks": [
+   256,
+   256,
+   256
+  ],
+  "dispatch": "initializer"
+ },
+ {
+  "name": "fg_gpu_w64",
+  "backend": "cupy",
+  "n_workers": 64,
+  "out_chunks": [
+   256,
+   256,
+   256
+  ],
+  "dispatch": "initializer"
+ },
+ {
+  "name": "fg_gpu_w16_out128x512x512",
+  "backend": "cupy",
+  "n_workers": 16,
+  "out_chunks": [
+   128,
+   512,
+   512
+  ],
+  "dispatch": "initializer"
+ },
+ {
+  "name": "fg_gpu_w8_out512",
+  "backend": "cupy",
+  "n_workers": 8,
+  "out_chunks": [
+   512,
+   512,
+   512
+  ],
+  "dispatch": "initializer"
+ }
+]

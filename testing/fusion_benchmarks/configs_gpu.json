@@ -1,0 +1,113 @@
+[
+ {
+  "name": "gpu_w32",
+  "backend": "cupy",
+  "n_workers": 32,
+  "out_chunks": [
+   256,
+   256,
+   256
+  ]
+ },
+ {
+  "name": "gpu_w32_pertask",
+  "backend": "cupy",
+  "n_workers": 32,
+  "out_chunks": [
+   256,
+   256,
+   256
+  ],
+  "dispatch": "per_task"
+ },
+ {
+  "name": "gpu_w8",
+  "backend": "cupy",
+  "n_workers": 8,
+  "out_chunks": [
+   256,
+   256,
+   256
+  ]
+ },
+ {
+  "name": "gpu_w16",
+  "backend": "cupy",
+  "n_workers": 16,
+  "out_chunks": [
+   256,
+   256,
+   256
+  ]
+ },
+ {
+  "name": "gpu_w48",
+  "backend": "cupy",
+  "n_workers": 48,
+  "out_chunks": [
+   256,
+   256,
+   256
+  ]
+ },
+ {
+  "name": "gpu_w32_out128",
+  "backend": "cupy",
+  "n_workers": 32,
+  "out_chunks": [
+   128,
+   128,
+   128
+  ]
+ },
+ {
+  "name": "gpu_w32_out128x512x512",
+  "backend": "cupy",
+  "n_workers": 32,
+  "out_chunks": [
+   128,
+   512,
+   512
+  ]
+ },
+ {
+  "name": "gpu_w16_out512",
+  "backend": "cupy",
+  "n_workers": 16,
+  "out_chunks": [
+   512,
+   512,
+   512
+  ]
+ },
+ {
+  "name": "gpu_w32_in128",
+  "backend": "cupy",
+  "n_workers": 32,
+  "out_chunks": [
+   256,
+   256,
+   256
+  ],
+  "in_chunks": [
+   128,
+   128,
+   128
+  ]
+ },
+ {
+  "name": "gpu_w32_in64x512x434",
+  "backend": "cupy",
+  "n_workers": 32,
+  "out_chunks": [
+   256,
+   256,
+   256
+  ],
+  "in_chunks": [
+   64,
+   512,
+   434
+  ]
+ }
+]
