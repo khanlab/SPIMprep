@@ -10,7 +10,11 @@ reads its input region, resamples, blends and writes its own zarr chunk(s)).
 import json
 import multiprocessing as mp
 import os
+import shutil
+import socket
+import subprocess
 import sys
+import threading
 import time
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 
@@ -32,12 +36,19 @@ if backend == "cupy":
     from lib.gpu_utils import preload_pip_cuda_libs
 
     preload_pip_cuda_libs()
-    try:
-        import cupy
-
-        if cupy.cuda.runtime.getDeviceCount() < 1:
-            raise RuntimeError("no CUDA device")
-    except Exception as err:  # not installed, or no usable GPU on this node
+    # check for a usable GPU in a subprocess: initialising CUDA in this process
+    # would break the forked fusion workers (CUDA does not survive fork)
+    check = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import cupy; assert cupy.cuda.runtime.getDeviceCount() > 0",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if check.returncode != 0:
+        err = (check.stderr.strip().splitlines() or ["unknown error"])[-1]
         print(
             f"cupy/GPU not usable ({err}), falling back to numpy backend "
             f"with {snakemake.threads} workers"
@@ -120,11 +131,46 @@ else:
     executor = ProcessPoolExecutor(n_workers, mp_context=mp.get_context("fork"))
 
 
-def batch_func(func, block_ids):
-    list(executor.map(func, block_ids))
+batch_times = []
 
+
+def batch_func(func, block_ids):
+    tb = time.time()
+    list(executor.map(func, block_ids))
+    batch_times.append((len(block_ids), time.time() - tb))
+
+
+# sample GPU utilisation/memory every 10 s (nvidia-smi) while fusing
+gpu_samples = []
+stop_sampling = threading.Event()
+
+
+def sample_gpu():
+    cmd = [
+        "nvidia-smi",
+        "--query-gpu=utilization.gpu,memory.used",
+        "--format=csv,noheader,nounits",
+    ]
+    dev = os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",")[0]
+    if dev:
+        cmd += ["-i", dev]
+    while not stop_sampling.wait(float(os.environ.get("FUSION_GPU_SAMPLE_S", 10))):
+        try:
+            out = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+            util, mem = (
+                float(v) for v in out.stdout.strip().splitlines()[0].split(",")
+            )
+            gpu_samples.append((time.time() - t0, util, mem))
+        except Exception:
+            pass
+
+
+# start the worker processes before any extra thread exists (fork + threads)
+list(executor.map(abs, range(n_workers)))
 
 t0 = time.time()
+if backend == "cupy" and shutil.which("nvidia-smi"):
+    threading.Thread(target=sample_gpu, daemon=True).start()
 fused = fusion.fuse(
     sims,
     transform_key="affine_registered",
@@ -136,4 +182,44 @@ fused = fusion.fuse(
     batch_options={"batch_func": batch_func, "n_batch": n_workers * 8},
 )
 executor.shutdown()
-print(f"fusion ({backend}, {n_workers} {pool_type}) took {time.time()-t0:.1f}s")
+stop_sampling.set()
+elapsed = time.time() - t0
+print(f"fusion ({backend}, {n_workers} {pool_type}) took {elapsed:.1f}s")
+
+# summary for CPU/GPU comparisons
+shape = output_stack_properties["shape"]
+n_vox = int(n_chans * np.prod([int(shape[d]) for d in ("z", "y", "x")]))
+bt = np.array([t for _, t in batch_times]) if batch_times else np.array([np.nan])
+stats = {
+    "host": socket.gethostname(),
+    "backend": backend,
+    "n_workers": n_workers,
+    "pool": pool_type,
+    "threads": snakemake.threads,
+    "n_tiles": len(sims),
+    "output_shape_czyx": [n_chans] + [int(shape[d]) for d in ("z", "y", "x")],
+    "output_chunksize_zyx": [output_chunksize[d] for d in ("z", "y", "x")],
+    "n_blocks": int(sum(n for n, _ in batch_times)),
+    "n_batches": len(batch_times),
+    "seconds": round(elapsed, 1),
+    "mvox_per_s": round(n_vox / elapsed / 1e6, 2),
+    "batch_seconds": {
+        "median": float(np.median(bt)),
+        "min": float(np.min(bt)),
+        "max": float(np.max(bt)),
+    },
+}
+if gpu_samples:
+    g = np.array(gpu_samples)
+    stats["gpu"] = {
+        "n_samples": len(g),
+        "util_percent_mean": round(float(g[:, 1].mean()), 1),
+        "util_percent_median": round(float(np.median(g[:, 1])), 1),
+        "util_percent_max": float(g[:, 1].max()),
+        "frac_samples_util_below_20": round(float((g[:, 1] < 20).mean()), 3),
+        "mem_used_mib_max": float(g[:, 2].max()),
+    }
+print(json.dumps(stats, indent=1))
+os.makedirs(os.path.dirname(snakemake.params.stats_json) or ".", exist_ok=True)
+with open(snakemake.params.stats_json, "w") as fp:
+    json.dump(stats, fp, indent=1)

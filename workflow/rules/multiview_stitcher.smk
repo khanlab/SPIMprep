@@ -160,6 +160,16 @@ rule mvstitcher_fusion:
         fusion_opts=config["multiview_stitcher"]["fusion"],
         backend=get_fusion_backend(),
         n_workers=get_fusion_n_workers,
+        # throughput / GPU utilisation summary, next to the benchmark file
+        stats_json=bids(
+            root="benchmarks",
+            datatype="mvstitcher_fusion",
+            subject="{subject}",
+            sample="{sample}",
+            acq="{acq}",
+            backend=get_fusion_backend(),
+            suffix="fusionstats.json",
+        ),
         reg_channel_index=1,  #later can make this a parameter chosen based on stains
         uri=get_output_ome_zarr_uri(),
         storage_provider_settings=workflow.storage_provider_settings,
@@ -183,6 +193,7 @@ rule mvstitcher_fusion:
             subject="{subject}",
             sample="{sample}",
             acq="{acq}",
+            backend=get_fusion_backend(),
             suffix="benchmark.tsv",
         )
     log:

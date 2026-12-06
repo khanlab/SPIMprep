@@ -46,6 +46,7 @@ rule fit_basic_flatfield_corr:
             sample="{sample}",
             acq="{acq}",
             stain="{stain}",
+            device=get_basic_device(),
             suffix="benchmark.tsv",
         )
     log:
