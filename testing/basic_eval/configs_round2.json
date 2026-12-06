@@ -1,0 +1,108 @@
+[
+ {
+  "name": "current_zeropad",
+  "n_images": 5000,
+  "downsample": 4,
+  "basic": {
+   "get_darkfield": false,
+   "smoothness_flatfield": 1.0
+  },
+  "zero_pad_bug": true
+ },
+ {
+  "name": "current",
+  "n_images": 5000,
+  "downsample": 4,
+  "basic": {
+   "get_darkfield": false,
+   "smoothness_flatfield": 1.0
+  }
+ },
+ {
+  "name": "autotune",
+  "n_images": 5000,
+  "downsample": 4,
+  "basic": {
+   "get_darkfield": false
+  },
+  "autotune": true
+ },
+ {
+  "name": "ws_native",
+  "n_images": 5000,
+  "downsample": 4,
+  "basic": {
+   "get_darkfield": false,
+   "working_size": [
+    640,
+    109
+   ]
+  }
+ },
+ {
+  "name": "ws_native_autotune",
+  "n_images": 5000,
+  "downsample": 4,
+  "basic": {
+   "get_darkfield": false,
+   "working_size": [
+    640,
+    109
+   ]
+  },
+  "autotune": true
+ },
+ {
+  "name": "ws_native_mask",
+  "n_images": 5000,
+  "downsample": 4,
+  "basic": {
+   "get_darkfield": false,
+   "working_size": [
+    640,
+    109
+   ]
+  },
+  "autosegment_weight": true
+ },
+ {
+  "name": "ws_native_f2_cpu",
+  "n_images": 5000,
+  "downsample": 2,
+  "basic": {
+   "get_darkfield": false,
+   "working_size": [
+    1280,
+    217
+   ]
+  },
+  "device": "cpu"
+ },
+ {
+  "name": "dark_ws_native",
+  "n_images": 5000,
+  "downsample": 4,
+  "basic": {
+   "get_darkfield": true,
+   "working_size": [
+    640,
+    109
+   ],
+   "max_iterations": 6000
+  }
+ },
+ {
+  "name": "dark_ws_native_autotune",
+  "n_images": 5000,
+  "downsample": 4,
+  "basic": {
+   "get_darkfield": true,
+   "working_size": [
+    640,
+    109
+   ],
+   "max_iterations": 6000
+  },
+  "autotune": true
+ }
+]

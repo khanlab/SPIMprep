@@ -42,7 +42,10 @@ if len(all_idx) > max_n_images:
 def load(tz):
     t, z = tz
     im = zarr.open_array(in_zarr, mode="r")[t, channel, z].astype(np.float32)
-    return block_reduce(im, (prefactor, prefactor), np.mean)
+    # tile sizes need not be multiples of prefactor (e.g. 434 px): pad with NaN and
+    # ignore it, not with zeros (cval=0 made the last column ~half as bright and
+    # BaSiC fitted a dark flatfield edge, over-correcting tile edges by up to ~9%)
+    return block_reduce(im, (prefactor, prefactor), np.nanmean, cval=np.nan)
 
 
 t0 = time.time()
@@ -50,7 +53,22 @@ with ProcessPoolExecutor(snakemake.threads, mp_context=mp.get_context("fork")) a
     images = np.stack(list(ex.map(load, all_idx, chunksize=16)))
 print(f"loaded {images.shape} sample in {time.time()-t0:.1f}s")
 
-basic_opts = dict(snakemake.params.basic_opts)
+basic_opts = dict(snakemake.params.basic_opts or {})
+# working_size "tile": fit at the sampled planes' own shape (full tile aspect),
+# instead of BaSiC's default square 128 x 128 (which squashes 2560 x 434 tiles)
+if basic_opts.get("working_size") == "tile":
+    basic_opts["working_size"] = list(images.shape[1:])
+# BaSiCPy 2.0 #175: with get_darkfield in the (default) approximate fitting mode
+# the iteration counter is overwritten and fits stop early with a NaN
+# flatfield, unless max_iterations exceeds the number of images
+if (
+    basic_opts.get("get_darkfield")
+    and basic_opts.get("fitting_mode", "approximate") == "approximate"
+):
+    basic_opts["max_iterations"] = max(
+        int(basic_opts.get("max_iterations", 500)), images.shape[0] + 1000
+    )
+print("BaSiC options:", basic_opts)
 basic = BaSiC(device=device, **basic_opts)
 
 print(f"fitting BaSiC on {device}...")
@@ -78,6 +96,8 @@ with open(f"{snakemake.output.model_dir}/fit_info.json", "w") as fp:
             "fit_image_shape": list(images.shape[1:]),
             "full_image_shape": [int(n_y), int(n_x)],
             "prefactor": prefactor,
+            "basic_options": {k: v for k, v in basic_opts.items()},
+            "darkfield_fitted": bool(basic_opts.get("get_darkfield")),
         },
         fp,
         indent=2,
