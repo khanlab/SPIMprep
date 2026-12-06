@@ -1,0 +1,113 @@
+[
+ {
+  "name": "current",
+  "n_images": 5000,
+  "downsample": 4,
+  "basic": {
+   "get_darkfield": false,
+   "smoothness_flatfield": 1.0
+  }
+ },
+ {
+  "name": "auto_smooth",
+  "n_images": 5000,
+  "downsample": 4,
+  "basic": {
+   "get_darkfield": false
+  }
+ },
+ {
+  "name": "autotune",
+  "n_images": 5000,
+  "downsample": 4,
+  "basic": {
+   "get_darkfield": false
+  },
+  "autotune": true
+ },
+ {
+  "name": "ws_native",
+  "n_images": 5000,
+  "downsample": 4,
+  "basic": {
+   "get_darkfield": false,
+   "working_size": [
+    640,
+    109
+   ]
+  }
+ },
+ {
+  "name": "ws_native_s1",
+  "n_images": 5000,
+  "downsample": 4,
+  "basic": {
+   "get_darkfield": false,
+   "working_size": [
+    640,
+    109
+   ],
+   "smoothness_flatfield": 1.0
+  }
+ },
+ {
+  "name": "ws_native_f2",
+  "n_images": 5000,
+  "downsample": 2,
+  "basic": {
+   "get_darkfield": false,
+   "working_size": [
+    1280,
+    217
+   ]
+  }
+ },
+ {
+  "name": "mask",
+  "n_images": 5000,
+  "downsample": 4,
+  "basic": {
+   "get_darkfield": false
+  },
+  "autosegment_weight": true
+ },
+ {
+  "name": "n20000",
+  "n_images": 20000,
+  "downsample": 4,
+  "basic": {
+   "get_darkfield": false
+  }
+ },
+ {
+  "name": "dark_approx_fix",
+  "n_images": 5000,
+  "downsample": 4,
+  "basic": {
+   "get_darkfield": true,
+   "max_iterations": 6000
+  }
+ },
+ {
+  "name": "dark_ladmap",
+  "n_images": 5000,
+  "downsample": 4,
+  "basic": {
+   "get_darkfield": true,
+   "fitting_mode": "ladmap"
+  }
+ },
+ {
+  "name": "dark_ws_native",
+  "n_images": 5000,
+  "downsample": 4,
+  "basic": {
+   "get_darkfield": true,
+   "working_size": [
+    640,
+    109
+   ],
+   "max_iterations": 6000
+  }
+ }
+]

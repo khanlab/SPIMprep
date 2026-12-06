@@ -42,7 +42,10 @@ if len(all_idx) > max_n_images:
 def load(tz):
     t, z = tz
     im = zarr.open_array(in_zarr, mode="r")[t, channel, z].astype(np.float32)
-    return block_reduce(im, (prefactor, prefactor), np.mean)
+    # tile sizes need not be multiples of prefactor (e.g. 434 px): pad with NaN and
+    # ignore it, not with zeros (cval=0 made the last column ~half as bright and
+    # BaSiC fitted a dark flatfield edge, over-correcting tile edges by up to ~9%)
+    return block_reduce(im, (prefactor, prefactor), np.nanmean, cval=np.nan)
 
 
 t0 = time.time()
