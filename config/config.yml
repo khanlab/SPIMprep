@@ -72,15 +72,18 @@ basic_flatfield_corr:
 stitching_qc:
   enabled: True
   # full-resolution crops of the fused volume around tile-pair overlaps (max
-  # projection over z_slab planes): per orientation a typical seam and the one
-  # with the largest mismatch after gains, among overlaps >= min_tissue tissue
+  # projection over z_slab planes): per orientation n/2 seams spread from the
+  # median to the largest mismatch after gains, among overlaps >= min_tissue tissue
   seams:
-    n: 4
+    n: 8
     length_px: 1024 # along the seam
     margin_px: 200 # beyond the overlap, each side
     z_slab: 32
     min_tissue: 0.5
     pairs: [] # extra tile pairs to show, e.g. [[7, 8], [8, 27]]
+    # also fuse each crop from the tiles at stage positions (no registration),
+    # shown next to the fused output
+    unregistered: True
 
 # channel used for registration: auto (the channel with the most robust tile
 # overlaps: tissue coverage x cross-correlation, see qc/.../channelscores.json), or a

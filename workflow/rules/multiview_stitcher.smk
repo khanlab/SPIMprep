@@ -403,9 +403,9 @@ rule stitching_qc_report:
             acq="{acq}",
             suffix="log.txt",
         ),
-    threads: 4
+    threads: 8
     resources:
-        mem_mb=16000,
+        mem_mb=32000,
         runtime=60,
     group:
         "preproc"

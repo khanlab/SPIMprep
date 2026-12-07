@@ -217,6 +217,10 @@ def get_stitching_qc_inputs(wildcards):
     if not is_remote(config["root"]):
         # fused OME-Zarr for the overview images (skipped for remote outputs)
         inputs["fused"] = rules.mvstitcher_fusion.output.zarr
+        if stitching_qc_opts().get("seams", {}).get("unregistered", True):
+            # tiles (and gains) to fuse the seam crops without registration
+            inputs["tiles_zarr"] = rules.mvstitcher_fusion.input.zarr
+            inputs.update(get_tile_gains_input(wildcards))
     if config["basic_flatfield_corr"]["enabled"]:
         inputs["model_dirs"] = expand(
             rules.fit_basic_flatfield_corr.output.model_dir,
