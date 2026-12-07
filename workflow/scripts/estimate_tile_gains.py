@@ -37,7 +37,10 @@ ridge = float(opts.get("ridge", 0.05))
 
 arr = zarr.open_array(snakemake.input.zarr, mode="r")
 n_tiles, n_ch, n_z, n_y, n_x = arr.shape
-zc = arr.chunks[2]
+# z bins: at least z_bin planes (the raw zarr is chunked one plane per chunk,
+# which gave one-plane bins and no measurements); a multiple of the chunk size
+zc = int(arr.chunks[2])
+zc = zc * max(1, -(-int(opts.get("z_bin", 256)) // zc))
 md = json.load(open(snakemake.input.metadata_json))
 aff = np.load(snakemake.input.affines)
 reg_channel = md["channels"][params.reg_channel_index]

@@ -60,7 +60,8 @@ basic_flatfield_corr:
 intensity_normalization:
   enabled: True
   mode: tile # tile (one gain per tile and channel) or tile_z (also per z chunk, smoothed along z)
-  z_step: 8 # planes sampled per z chunk
+  z_bin: 256 # planes per z bin (rounded up to a multiple of the zarr z chunk)
+  z_step: 8 # planes sampled per z bin
   downsample: 4 # y/x downsampling of the overlap regions
   max_abs_log_gain: 0.7 # clamp gains to [1/2, 2]
   ridge: 0.05 # pull of each gain towards 1 (relative to a median overlap), so tiles with few overlaps are not over-corrected
