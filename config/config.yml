@@ -57,6 +57,9 @@ basic_flatfield_corr:
 # channel used for registration: auto (the channel with the most robust tile
 # overlaps: tissue coverage x cross-correlation, see qc/.../channelscores.json), or a
 # stain name / channel index to override
+# per-sample stitching QC report: {root}/qc/sub-*_sample-*_acq-*_stitchingqc.html
+stitching_qc: True
+
 registration_channel: auto
 overlap_scoring:
   n_z: 6 # z positions sampled per overlap

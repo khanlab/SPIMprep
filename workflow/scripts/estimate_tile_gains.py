@@ -211,6 +211,17 @@ for c in range(n_ch):
             float(np.exp(log_gains[:, c].min())),
             float(np.exp(log_gains[:, c].max())),
         ],
+        # for the QC report: per-tile gain (mean over z bins) and per-pair log
+        # ratio before / after correction (pooled over z, nan = not measured)
+        "tile_gain": [float(v) for v in np.exp(log_gains[:, c].mean(1))],
+        "pair_log_ratio_before": [
+            None if not np.isfinite(v) else float(v) for v in r_all
+        ],
+        "pair_log_ratio_after": [
+            None if not np.isfinite(v) else float(v - (g_tile[i] - g_tile[j]))
+            for v, (i, j) in zip(r_all, pairs)
+        ],
+        "pair_robust_weight": [float(v) for v in w_robust],
     }
     print(c, qc["channels"], flush=True)
 

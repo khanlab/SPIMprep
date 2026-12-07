@@ -1,3 +1,4 @@
+from snakemake.io import strip_wildcard_constraints
 import tarfile
 from snakebids import bids as _bids
 from upath import UPath as Path
@@ -155,6 +156,49 @@ def get_fusion_mem_mb(wildcards, threads):
     return 32000 + 1500 * get_fusion_n_workers(wildcards, threads)
 
 
+def get_stitching_qc_inputs(wildcards):
+    """per-step QC outputs and intermediates read by the stitching QC report"""
+    desc = get_fusion_input_desc()
+    inputs = {
+        "metadata_json": rules.copy_blaze_metadata.output.metadata_json,
+        "channel_json": rules.score_overlap_channels.output.json,
+        "affines": rules.mvstitcher_registration.output.affines,
+    }
+    if not is_remote(config["root"]):
+        # fused OME-Zarr for the overview images (skipped for remote outputs)
+        inputs["fused"] = rules.mvstitcher_fusion.output.zarr
+    if config["basic_flatfield_corr"]["enabled"]:
+        inputs["model_dirs"] = expand(
+            rules.fit_basic_flatfield_corr.output.model_dir,
+            stain=get_stains(wildcards),
+            allow_missing=True,
+        )
+    if config.get("intensity_normalization", {}).get("enabled", False):
+        inputs["gains_qc"] = rules.estimate_tile_gains.output.qc
+    fill = lambda f: strip_wildcard_constraints(str(f)).format(desc=desc, **wildcards)
+    return {
+        k: [fill(f) for f in v] if isinstance(v, list) else fill(v)
+        for k, v in inputs.items()
+    }
+
+
+def get_stitching_qc_targets(i):
+    """stitching QC report for a sample (stitched by SPIMprep: blaze only)"""
+    if "blaze" not in samples.loc[i, "acq"] or not config.get("stitching_qc", True):
+        return []
+    return [
+        remote_file(
+            Path(root)
+            / "qc"
+            / "sub-{subject}_sample-{sample}_acq-{acq}_stitchingqc.html".format(
+                subject=samples.loc[i, "subject"],
+                sample=samples.loc[i, "sample"],
+                acq=samples.loc[i, "acq"],
+            )
+        )
+    ]
+
+
 # targets
 def get_all_targets():
     targets = []
@@ -194,6 +238,7 @@ def get_all_targets():
                 ),
             )
         )
+        targets.extend(get_stitching_qc_targets(i))
     return targets
 
 
