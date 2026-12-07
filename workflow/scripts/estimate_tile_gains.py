@@ -65,13 +65,8 @@ origins = np.array(origins, float)
 boxes = inorm.tile_world_boxes(origins, spacing, (n_z, n_y, n_x), affines)
 min_size = np.array([zc, min_overlap_px, min_overlap_px]) * spacing
 overlaps = inorm.pairwise_overlaps(boxes, min_size * np.array([0, 1, 1]))
-# keep face neighbours only (overlap thin in exactly one of y/x)
-overlaps = [
-    (i, j, b)
-    for i, j, b in overlaps
-    if min((b[1] - b[0])[1] / spacing[1], (b[1] - b[0])[2] / spacing[2])
-    < 0.5 * min(n_y, n_x)
-]
+# face neighbours only (no corner overlaps of diagonal neighbours)
+overlaps = inorm.face_neighbours(overlaps, spacing, (n_y, n_x))
 print(f"{n_tiles} tiles, {len(overlaps)} overlapping pairs", flush=True)
 
 # tissue threshold per channel (Otsu on a sample of downsampled planes)

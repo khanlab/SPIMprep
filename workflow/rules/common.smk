@@ -232,9 +232,14 @@ def get_stitching_qc_inputs(wildcards):
     }
 
 
+def stitching_qc_opts():
+    opts = config.get("stitching_qc", True)
+    return opts if isinstance(opts, dict) else {"enabled": bool(opts)}
+
+
 def get_stitching_qc_targets(i):
     """stitching QC report for a sample (stitched by SPIMprep: blaze only)"""
-    if "blaze" not in samples.loc[i, "acq"] or not config.get("stitching_qc", True):
+    if "blaze" not in samples.loc[i, "acq"] or not stitching_qc_opts().get("enabled", True):
         return []
     return [
         remote_file(
