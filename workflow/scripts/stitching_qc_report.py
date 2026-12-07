@@ -2,7 +2,9 @@
 
 Sections: step timings (benchmarks), channel selection (score_overlap_channels),
 flatfield models (BaSiC), registration corrections (affines), per-tile intensity
-gains (estimate_tile_gains), fused overview (z max-projection with tile outlines).
+gains (estimate_tile_gains), fused overview (z max projection) and full-resolution
+seam crops (z-slab max projection around tile-pair overlaps, intensity across the
+seam).
 Charts are inline SVG with hover tooltips and data tables; images are embedded PNG.
 Colours follow a validated palette (categorical: blue, orange, aqua; diverging
 blue <-> gray <-> red; sequential blue), with light and dark themes.
@@ -51,6 +53,7 @@ details{margin:6px 0}summary{cursor:pointer;color:var(--text-secondary);font-siz
 svg text{fill:var(--text-secondary);font-size:11px}svg .val{fill:var(--text-primary)}
 .legend{display:flex;gap:14px;font-size:12.5px;color:var(--text-secondary);margin:4px 0}
 .legend span::before{content:"";display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;background:var(--c)}
+.seamimg{overflow-x:auto;max-width:100%%;margin:4px 0 10px}.seamimg svg{display:block}
 .imgrow{display:flex;flex-wrap:wrap;gap:12px}.imgrow figure{margin:0}.imgrow figcaption{font-size:12.5px;color:var(--text-secondary)}
 img{max-width:100%%;border-radius:4px}
 """ % (*CAT, *CAT_DARK, *CAT_DARK)
@@ -118,7 +121,7 @@ def hbar_chart(items, unit="", width=720, color="var(--series-1)"):
     return "".join(out)
 
 
-def line_chart(xs, series, xlabel, ylabel, width=560, height=220):
+def line_chart(xs, series, xlabel, ylabel, width=560, height=220, band=None):
     """series: list of (name, ys); categorical colours in fixed order; hover
     tooltips per sample (every few points)."""
     ml, mr, mt, mb = 52, 12, 10, 34
@@ -131,9 +134,11 @@ def line_chart(xs, series, xlabel, ylabel, width=560, height=220):
     X = lambda x: ml + pw * (x - x0) / ((x1 - x0) or 1)
     Y = lambda y: mt + ph * (1 - (y - lo) / ((hi - lo) or 1))
     out = [f'<svg viewBox="0 0 {width} {height}" width="100%" style="max-width:{width}px" role="img">']
+    if band is not None:  # shaded x range (e.g. the tile overlap)
+        out.append(f'<rect x="{X(band[0]):.1f}" y="{mt}" width="{X(band[1]) - X(band[0]):.1f}" height="{ph}" fill="var(--grid)" opacity="0.7"><title>overlap</title></rect>')
     for t in np.linspace(lo, hi, 4):
         out.append(f'<line x1="{ml}" x2="{ml + pw}" y1="{Y(t):.1f}" y2="{Y(t):.1f}" stroke="var(--grid)"/>')
-        out.append(f'<text x="{ml - 6}" y="{Y(t) + 4:.1f}" text-anchor="end">{t:.3f}</text>')
+        out.append(f'<text x="{ml - 6}" y="{Y(t) + 4:.1f}" text-anchor="end">{t:.2f}</text>')
     for t in np.linspace(x0, x1, 5):
         out.append(f'<text x="{X(t):.1f}" y="{mt + ph + 16}" text-anchor="middle">{t:.0f}</text>')
     out.append(f'<text x="{ml + pw / 2}" y="{height - 2}" text-anchor="middle">{esc(xlabel)}</text>')
@@ -297,8 +302,262 @@ def fused_overview(path, max_px=1100):
 
 
 # ---------------------------------------------------------------------------
+# seams: full-resolution crops of the fused volume around tile-pair overlaps
+# ---------------------------------------------------------------------------
+
+
+class FusedReader:
+    """Reads (channel, z, y, x) boxes from a fused OME-Zarr or .ims at a pyramid
+    level; `factors[level]` is the downsampling of that level (zyx) vs level 0."""
+
+    def __init__(self, path):
+        self.path = path
+        if path.endswith(".ims"):
+            import h5py
+
+            self.f = h5py.File(path, "r")
+            s = lambda v: b"".join(v).decode()
+            names = sorted(self.f["DataSet"], key=lambda k: int(k.split()[-1]))
+            self.levels, sizes = [], []
+            for lv in names:
+                g = self.f[f"DataSet/{lv}/TimePoint 0"]
+                ch = [g[f"Channel {c}"] for c in range(len(g))]
+                sizes.append([int(s(ch[0].attrs[k])) for k in ("ImageSizeZ", "ImageSizeY", "ImageSizeX")])
+                self.levels.append([c["Data"] for c in ch])
+            self.n_ch = len(self.levels[0])
+        else:
+            import zarr
+
+            grp = zarr.open_group(path, mode="r")
+            attrs = dict(grp.attrs)
+            ms = attrs.get("ome", attrs)["multiscales"][0]
+            self.levels, sizes = [], []
+            for ds in ms["datasets"]:
+                a = grp[ds["path"]]
+                self.levels.append(a)
+                sizes.append(list(a.shape[-3:]))
+            self.n_ch = self.levels[0].shape[-4]
+        self.shape = sizes[0]
+        self.factors = [np.array(sizes[0], float) / np.array(sz, float) for sz in sizes]
+        self.sizes = sizes
+
+    def read(self, level, c, box):
+        """box: ((z0, z1), (y0, y1), (x0, x1)) in this level's pixels, clipped;
+        returns a float32 array (zero outside the volume)."""
+        sz = self.sizes[level]
+        lo = [max(0, int(b[0])) for b in box]
+        hi = [min(n, int(b[1])) for b, n in zip(box, sz)]
+        out = np.zeros([int(b[1]) - int(b[0]) for b in box], np.float32)
+        if any(h <= l for l, h in zip(lo, hi)):
+            return out
+        sl = tuple(slice(l, h) for l, h in zip(lo, hi))
+        if isinstance(self.levels[level], list):  # ims: per channel datasets
+            data = self.levels[level][c][sl]
+        else:
+            a = self.levels[level]
+            data = a[(0, c) + sl] if a.ndim == 5 else a[(c,) + sl]
+        dst = tuple(slice(l - int(b[0]), h - int(b[0])) for l, h, b in zip(lo, hi, box))
+        out[dst] = data
+        return out
+
+
+def seam_overlaps(md, affines_path, gains_qc, sel_name):
+    """Face-neighbour overlaps at registered positions (world boxes), with the
+    overlap mismatch after the gains for the selected channel when available."""
+    import sys
+
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+    from lib import intensity_normalization as inorm
+
+    ch = md["channels"][0]
+    tiles = list(md["chunks"])
+    _, nz, ny, nx = md["shape"]
+    spacing = np.array([md["physical_size_z"], md["physical_size_y"], md["physical_size_x"]], float)
+    origins = np.array([[-md["lookup_tile_offset_z"][f"tile-{t}_chan-{ch}_z-0000"],
+                         -md["lookup_tile_offset_y"][f"tile-{t}_chan-{ch}_z-0000"],
+                         md["lookup_tile_offset_x"][f"tile-{t}_chan-{ch}_z-0000"]] for t in tiles])
+    aff = np.load(affines_path) if affines_path and os.path.exists(affines_path) else None
+    affines = [aff[f"tile_{t}"] if aff is not None else np.eye(4) for t in tiles]
+    boxes = inorm.tile_world_boxes(origins, spacing, (nz, ny, nx), affines)
+    # fused volume origin: union of the stage-position boxes (as in fusion)
+    f_origin = np.min([b[0] for b in inorm.tile_world_boxes(origins, spacing, (nz, ny, nx), [np.eye(4)] * len(tiles))], axis=0)
+    mism = {}
+    if gains_qc:
+        cq = gains_qc["channels"].get(sel_name) or next(iter(gains_qc["channels"].values()))
+        for (ta, tb), v in zip(gains_qc["pairs"], cq.get("pair_log_ratio_after", [])):
+            if v is not None:
+                mism[(int(ta), int(tb))] = mism[(int(tb), int(ta))] = abs(v)
+    overlaps = []
+    pairs = inorm.face_neighbours(inorm.pairwise_overlaps(boxes, np.array([0, 16, 16]) * spacing), spacing, (ny, nx))
+    for i, j, (lo, hi) in pairs:
+        ext = (hi - lo) / spacing
+        a, b = int(tiles[i]), int(tiles[j])
+        overlaps.append(dict(a=a, b=b, lo=lo, hi=hi, mism=mism.get((a, b)),
+                             axis=1 if ext[1] / ny < ext[2] / nx else 2))  # thin axis
+    return overlaps, f_origin, spacing, inorm
+
+
+def choose_seams(overlaps, n_seams, pairs_override=None, min_tissue=0.5):
+    """Seams to show: requested pairs, then per orientation (among overlaps whose
+    best window is mostly tissue) one with a typical and one with the largest
+    mismatch after gains; without gains QC, the overlaps with the most tissue."""
+    chosen = []
+    for pr in pairs_override or []:
+        for o in overlaps:
+            if {o["a"], o["b"]} == {int(pr[0]), int(pr[1])}:
+                o["why"] = "requested"
+                chosen.append(o)
+    per_axis = max(1, (n_seams - len(chosen)) // 2)
+    for axis in (2, 1):
+        cand = [o for o in overlaps if o["axis"] == axis and o not in chosen and o["tissue"] >= min_tissue]
+        if not cand:  # little tissue anywhere: best available
+            cand = sorted([o for o in overlaps if o["axis"] == axis and o not in chosen], key=lambda o: -o["tissue"])[:3]
+        meas = sorted([o for o in cand if o["mism"] is not None], key=lambda o: o["mism"])
+        picks = []
+        if meas:
+            typ, worst = meas[len(meas) // 2], meas[-1]
+            typ["why"] = f"typical mismatch after gains ({typ['mism'] * 100:.1f}%)"
+            worst["why"] = f"largest mismatch after gains ({worst['mism'] * 100:.1f}%)"
+            picks = [typ] if typ is worst else [typ, worst]
+        else:
+            picks = sorted(cand, key=lambda o: -o["tissue"])
+            for o in picks:
+                o["why"] = f"tissue {o['tissue'] * 100:.0f}% of the overlap"
+        chosen += picks[:per_axis]
+    return chosen
+
+
+def place_seam(reader, ov, f_origin, spacing, thr, lv, length_px, z_slab):
+    """On a coarse level: the z slab and window along the seam where the overlap
+    band is most covered by tissue (selected channel above thr). Sets ov['tissue']
+    (that coverage) and ov['place'] (z centre, along centre; level-0 voxels)."""
+    from scipy import ndimage as ndi
+
+    lo = (ov["lo"] - f_origin) / spacing
+    hi = (ov["hi"] - f_origin) / spacing
+    ax = ov["axis"]
+    along = 3 - ax
+    f = reader.factors[lv]
+    box = [None] * 3
+    for k in range(3):
+        box[k] = (int(np.floor(lo[k] / f[k])), int(np.ceil(hi[k] / f[k])))
+    coarse = reader.read(lv, ov["sel_c"], box)
+    frac = (coarse > thr).mean(axis=ax)  # (z, along)
+    wz = max(1, min(frac.shape[0], int(round(z_slab / f[0]))))
+    wa = max(1, min(frac.shape[1], int(round(min(length_px, hi[along] - lo[along]) / f[along]))))
+    sm = ndi.uniform_filter(frac, (wz, wa), mode="constant", cval=0.0)
+    iz, ia = np.unravel_index(np.argmax(sm), sm.shape)
+    ov["tissue"] = float(sm[iz, ia]) if sm.size else 0.0
+    ov["place"] = (lo[0] + (iz + 0.5) * f[0], lo[along] + (ia + 0.5) * f[along])
+
+
+def seam_crop(reader, ov, f_origin, spacing, length_px=1024, margin_px=200, z_slab=32):
+    """Max projection over a z slab of a full-resolution crop around one overlap:
+    the overlap plus margin_px on each side across the seam, up to length_px
+    along it, at the placement from place_seam. Returns dict(mips [c, rows, cols],
+    band (start, stop) across the seam, ...); the seam runs vertically in the
+    image (rows = along the seam)."""
+    lo = (ov["lo"] - f_origin) / spacing
+    hi = (ov["hi"] - f_origin) / spacing
+    ax = ov["axis"]  # 1: tiles stacked in y (seam along x); 2: side by side in x
+    along = 3 - ax
+    zc, ac = ov["place"]
+    L = int(min(length_px, hi[along] - lo[along]))
+    a0 = int(np.clip(ac - L / 2, lo[along], hi[along] - L))
+    z0 = int(max(0, zc - z_slab / 2))
+    c0, c1 = int(np.floor(lo[ax])) - margin_px, int(np.ceil(hi[ax])) + margin_px
+    full = [(z0, z0 + z_slab), None, None]
+    full[ax] = (c0, c1)
+    full[along] = (a0, a0 + L)
+    mips = []
+    for c in range(reader.n_ch):
+        m = reader.read(0, c, full).max(axis=0)  # (y, x)
+        mips.append(m if ax == 2 else m.T)  # rows along the seam
+    band = (int(np.floor(lo[ax])) - c0, int(np.ceil(hi[ax])) - c0)
+    return dict(mips=np.stack(mips), band=band, z=(z0, z0 + z_slab), along=(a0, a0 + L), across=(c0, c1),
+                axis="x" if ax == 2 else "y")
+
+
+def jpeg_b64(im8, quality=90):
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.fromarray(im8).save(buf, format="JPEG", quality=quality)
+    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+def seam_figure(mip, band, label):
+    """Full-resolution image (1:1 pixels, scrolls if wider than the page) with the
+    overlap band marked by ticks above and below the image, not over the data."""
+    v = mip[mip > 0]
+    lo, hi = np.percentile(v, [0.5, 99.8]) if v.size else (0, 1)
+    im8 = (np.clip((mip - lo) / (hi - lo + 1e-9), 0, 1) * 255).astype(np.uint8)
+    h, w = im8.shape
+    t = 8
+    ticks = "".join(
+        f'<line x1="{x}" x2="{x}" y1="0" y2="{t - 1}" stroke="var(--series-2)" stroke-width="2"/>'
+        f'<line x1="{x}" x2="{x}" y1="{h + t + 1}" y2="{h + 2 * t}" stroke="var(--series-2)" stroke-width="2"/>'
+        for x in band)
+    return (f"<div class='seamimg'><svg width='{w}' height='{h + 2 * t}' viewBox='0 0 {w} {h + 2 * t}' role='img' aria-label='{esc(label)}'>"
+            f"<title>{esc(label)}</title>{ticks}<image href='{jpeg_b64(im8)}' x='0' y='{t}' width='{w}' height='{h}' style='image-rendering:pixelated'/></svg></div>")
+
+
+def seams_section(inp, md, stains, sel_name, gq, opts):
+    reader = FusedReader(inp.fused)
+    sel_c = stains.index(sel_name) if sel_name in stains else 0
+    length_px, margin_px, z_slab = int(opts.get("length_px", 1024)), int(opts.get("margin_px", 200)), int(opts.get("z_slab", 32))
+    overlaps, f_origin, spacing, inorm = seam_overlaps(md, inp.affines, gq, sel_name)
+    if not overlaps:
+        return ""
+    # tissue threshold (log-Otsu) from a small pyramid level of the selected channel
+    lv_small = next((k for k, sz in enumerate(reader.sizes) if max(sz[1:]) <= 512), len(reader.sizes) - 1)
+    small = reader.read(lv_small, sel_c, [(0, n) for n in reader.sizes[lv_small]])
+    thr = inorm.tissue_threshold(small[small > 0])  # zero = outside every tile
+    lv = min(range(len(reader.factors)), key=lambda k: abs(reader.factors[k][1] - 8))
+    for ov in overlaps:
+        ov["sel_c"] = sel_c
+        place_seam(reader, ov, f_origin, spacing, thr, lv, length_px, z_slab)
+    seams = choose_seams(overlaps, int(opts.get("n", 4)), opts.get("pairs"), float(opts.get("min_tissue", 0.5)))
+    out = ["<h2>Seams</h2><p class='sub'>Fused volume at full resolution (1 image pixel = 1 voxel) around the overlap of two "
+           f"neighbouring tiles: maximum projection over {z_slab} z planes, placed where the overlap is most covered by tissue "
+           f"({esc(sel_name)}). Shown per orientation: a typical seam and the one with the largest mismatch after the gains, among "
+           f"overlaps that are at least {float(opts.get('min_tissue', 0.5)) * 100:.0f}% tissue. Orange ticks above and below mark the overlap; "
+           "the seam runs vertically in every image. The chart is the mean intensity across the seam, divided by the channel's median.</p>"]
+    for ov in seams:
+        sc = seam_crop(reader, ov, f_origin, spacing, length_px, margin_px, z_slab)
+        neigh = "side by side in x" if sc["axis"] == "x" else "stacked in y (image rotated)"
+        head = (f"<h3>tiles {ov['a']} – {ov['b']} ({neigh}): {esc(ov.get('why', ''))}</h3>"
+                f"<div class='muted'>fused voxels z {sc['z'][0]}–{sc['z'][1]}, along the seam {sc['along'][0]}–{sc['along'][1]}, "
+                f"across {sc['across'][0]}–{sc['across'][1]}; overlap {sc['band'][1] - sc['band'][0]} px wide, "
+                f"{ov['tissue'] * 100:.0f}% tissue</div>")
+        xs = np.arange(sc["mips"].shape[2])
+        series = []
+        for c in range(sc["mips"].shape[0]):
+            colmean = sc["mips"][c].mean(axis=0)
+            med = np.median(colmean[colmean > 0]) if (colmean > 0).any() else 1
+            series.append((stains[c] if c < len(stains) else str(c), colmean / (med or 1)))
+        chart = (legend([n for n, _ in series]) if len(series) > 1 else "") + line_chart(
+            xs, series, "px across the seam", "mean / median", width=720, height=180, band=sc["band"])
+        imgs = []
+        for c in range(sc["mips"].shape[0]):
+            name = stains[c] if c < len(stains) else str(c)
+            imgs.append(f"<details{' open' if c == sel_c else ''}><summary>{esc(name)}</summary>"
+                        + seam_figure(sc["mips"][c], sc["band"], f"tiles {ov['a']}–{ov['b']}, {name}") + "</details>")
+        out.append(head + chart + "".join(imgs))
+    return "".join(out)
+
+
+# ---------------------------------------------------------------------------
 # report
 # ---------------------------------------------------------------------------
+
+
+def types_ns(inp, **kw):
+    import types
+
+    d = dict(vars(inp))
+    d.update(kw)
+    return types.SimpleNamespace(**d)
 
 
 def build(inp):
@@ -428,6 +687,13 @@ def build(inp):
         parts.append("<h2>Fused volume</h2><p class='sub'>Maximum projection over z at a coarse pyramid level.</p>"
                      "<div class='imgrow'>" + "".join(figs) + "</div>")
 
+        # --- seams at full resolution
+        seam_opts = dict(getattr(inp, "seam_opts", None) or {})
+        if int(seam_opts.get("n", 4)) > 0 or seam_opts.get("pairs"):
+            gq_all = json.load(open(inp.gains_qc)) if inp.gains_qc and os.path.exists(inp.gains_qc) else None
+            sel_name = chan["selected_name"] if chan else stains[0]
+            parts.append(seams_section(types_ns(inp, fused=fused), md, stains, sel_name, gq_all, seam_opts))
+
     # --- timings
     rows = benchmark_rows(inp.benchmark_glob) if inp.benchmark_glob else []
     if rows:
@@ -459,6 +725,7 @@ if __name__ == "__main__" and "snakemake" in globals():
         fused=sm.input.get("fused"),
         benchmark_glob=sm.params.benchmark_glob,
         settings=sm.params.settings,
+        seam_opts=sm.params.get("seam_opts", {}),
     )
     with open(sm.output.html, "w") as fp:
         fp.write(build(inp))

@@ -368,6 +368,7 @@ rule stitching_qc_report:
         title="sub-{subject} sample-{sample} acq-{acq}",
         stains=get_stains,
         benchmark_glob="benchmarks/sub-{subject}/*/sub-{subject}_sample-{sample}_acq-{acq}_*benchmark.tsv",
+        seam_opts=stitching_qc_opts().get("seams", {}),
         settings={
             k: config.get(k)
             for k in (
