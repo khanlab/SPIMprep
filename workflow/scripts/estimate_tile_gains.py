@@ -33,6 +33,7 @@ sigma = float(opts.get("sigma", 2.0))
 min_overlap_px = int(opts.get("min_overlap_px", 16))
 max_abs_log_gain = float(opts.get("max_abs_log_gain", 0.7))  # ~ x2
 z_smooth_bins = float(opts.get("z_smooth_bins", 1.0))
+ridge = float(opts.get("ridge", 0.05))
 
 arr = zarr.open_array(snakemake.input.zarr, mode="r")
 n_tiles, n_ch, n_z, n_y, n_x = arr.shape
@@ -79,8 +80,10 @@ sample = [
     for t, z in zip(rng.integers(0, n_tiles, 64), rng.integers(0, n_z, 64))
 ]
 sample = np.stack(sample).astype(np.float32)  # (64, c, y, x)
-thr = [float(threshold_otsu(sample[:, c])) for c in range(n_ch)]
-print("tissue thresholds:", [round(v, 1) for v in thr], flush=True)
+# tissue mask from the registration channel, shared by all channels
+mask_ch = int(opts.get("mask_channel", params.reg_channel_index))
+thr = float(threshold_otsu(sample[:, mask_ch]))
+print(f"tissue threshold (channel {mask_ch}, Otsu): {thr:.1f}", flush=True)
 
 # tasks: (pair index, z chunk)
 z_bins = list(range(0, n_z, zc))
@@ -119,10 +122,7 @@ def measure(task):
     A = a[i, :, za0:za1:z_step, ya : ya + ey : ds, xa : xa + ex : ds]
     B = a[j, :, za0 + dz : za1 + dz : z_step, yb : yb + ey : ds, xb : xb + ex : ds]
     n = min(A.shape[1], B.shape[1])
-    out = []
-    for c in range(A.shape[0]):
-        lr, npx = inorm.overlap_log_ratio(A[c, :n], B[c, :n], thr[c], sigma=sigma)
-        out.append((lr, npx))
+    out = inorm.overlap_log_ratios(A[:, :n], B[:, :n], mask_ch, thr, sigma=sigma)
     return p, b, out
 
 
@@ -145,7 +145,9 @@ for c in range(n_ch):
     # pair ratio over all z: weighted mean of the z-chunk medians
     wsum = W[c].sum(1)
     r_all = np.where(wsum > 0, np.nansum(R[c] * W[c], 1) / np.maximum(wsum, 1), np.nan)
-    g_tile, res_tile = inorm.solve_gains(n_tiles, pairs, r_all, np.sqrt(wsum))
+    g_tile, res_tile = inorm.solve_gains(
+        n_tiles, pairs, r_all, np.sqrt(wsum), ridge=ridge
+    )
     if mode == "tile_z":
         # per z chunk: solve corrections to the tile gains from the residual
         # ratios, then smooth them along z (measured chunks only)
@@ -155,7 +157,9 @@ for c in range(n_ch):
         ja = np.array([j for _, j in pairs])
         for b in range(n_bins):
             rb = R[c, :, b] - (g_tile[ia] - g_tile[ja])
-            d_b, _ = inorm.solve_gains(n_tiles, pairs, rb, np.sqrt(W[c, :, b]))
+            d_b, _ = inorm.solve_gains(
+                n_tiles, pairs, rb, np.sqrt(W[c, :, b]), ridge=ridge
+            )
             meas = np.isfinite(rb)
             for k in set(ia[meas]) | set(ja[meas]):
                 delta[k, b], valid[k, b] = d_b[k], True
