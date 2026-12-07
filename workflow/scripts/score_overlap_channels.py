@@ -57,12 +57,9 @@ origins = np.array(
 )
 eye = [np.eye(4)] * n_tiles
 boxes = inorm.tile_world_boxes(origins, spacing, (nz, ny, nx), eye)
-overlaps = [
-    (i, j, b)
-    for i, j, b in inorm.pairwise_overlaps(boxes, np.array([0, 16, 16]) * spacing)
-    if min((b[1] - b[0])[1] / spacing[1], (b[1] - b[0])[2] / spacing[2])
-    < 0.5 * min(ny, nx)
-]
+overlaps = inorm.face_neighbours(
+    inorm.pairwise_overlaps(boxes, np.array([0, 16, 16]) * spacing), spacing, (ny, nx)
+)
 z_samples = np.linspace(0.2 * nz, 0.8 * nz, n_z).astype(int)
 
 # per-channel tissue thresholds (Otsu on downsampled planes)

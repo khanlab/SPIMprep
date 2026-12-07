@@ -56,6 +56,21 @@ def pairwise_overlaps(boxes, min_size):
     return out
 
 
+def face_neighbours(overlaps, spacing, shape_yx, min_frac=0.5):
+    """Keep overlaps of face neighbours: thin across the seam and long along it
+    (at least min_frac of the tile in the other in-plane axis). Corner overlaps of
+    diagonal neighbours are thin in both and are dropped."""
+    spacing = np.asarray(spacing, float)
+    ny, nx = shape_yx
+    out = []
+    for i, j, (lo, hi) in overlaps:
+        ey, ex = (np.asarray(hi) - np.asarray(lo))[1:] / spacing[1:]
+        fy, fx = ey / ny, ex / nx
+        if min(fy, fx) < min_frac <= max(fy, fx):
+            out.append((i, j, (lo, hi)))
+    return out
+
+
 def world_box_to_index_box(lo, hi, origin, spacing, affine, shape):
     """Index-space box (start, stop) per axis of a world box in a tile.
 
