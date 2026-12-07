@@ -68,6 +68,9 @@ basic_flatfield_corr:
     working_size: tile # tile: the sampled planes' own shape (full aspect, e.g. 640 x 109); or an int / [y, x]
     # smoothness_flatfield: unset = BaSiC's automatic value
 
+# per-sample stitching QC report: {root}/qc/sub-*_sample-*_acq-*_stitchingqc.html
+stitching_qc: True
+
 # channel used for registration: auto (the channel with the most robust tile
 # overlaps: tissue coverage x cross-correlation, see qc/.../channelscores.json), or a
 # stain name / channel index to override

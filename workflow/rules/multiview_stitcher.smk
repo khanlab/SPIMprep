@@ -367,3 +367,48 @@ rule mvstitcher_fusion:
         "../envs/multiview_stitcher.yml"
     script:
         "../scripts/mvstitcher_fusion.py"
+
+
+rule stitching_qc_report:
+    """per-sample stitching QC report (html): channel selection, BaSiC flatfields,
+    registration corrections, per-tile gains and overlap mismatch, step timings,
+    fused overview"""
+    input:
+        unpack(get_stitching_qc_inputs),
+    params:
+        title="sub-{subject} sample-{sample} acq-{acq}",
+        stains=get_stains,
+        benchmark_glob="benchmarks/sub-{subject}/*/sub-{subject}_sample-{sample}_acq-{acq}_*benchmark.tsv",
+        settings={
+            k: config.get(k)
+            for k in (
+                "registration_channel",
+                "overlap_scoring",
+                "basic_flatfield_corr",
+                "intensity_normalization",
+                "multiview_stitcher",
+            )
+        },
+    output:
+        html=remote_file(
+            Path(root) / "qc" / "sub-{subject}_sample-{sample}_acq-{acq}_stitchingqc.html"
+        ),
+    log:
+        bids(
+            root="logs",
+            datatype="stitching_qc_report",
+            subject="{subject}",
+            sample="{sample}",
+            acq="{acq}",
+            suffix="log.txt",
+        ),
+    threads: 4
+    resources:
+        mem_mb=16000,
+        runtime=60,
+    group:
+        "preproc"
+    container:
+        None
+    script:
+        "../scripts/stitching_qc_report.py"
