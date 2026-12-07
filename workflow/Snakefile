@@ -29,6 +29,21 @@ samples = pd.read_csv(config["samples"], sep="\t", dtype=dtype)
 include: "rules/common.smk"
 
 
+# Each subject's preproc group runs on one node with `work` on node-local disk
+# (raw and flatfield-corrected zarrs, fused OME-Zarr, staged .ims). Request that
+# much local disk from slurm so groups only land on nodes with room (a 1 TB /tmp
+# ran out during flatfield correction). The slurm executor ignores disk_mb, so this
+# goes through slurm_extra, as a default for all rules (string resources must be the
+# same for every job of a group); it has no effect on local runs.
+if (
+    config.get("work_disk_gb")
+    and workflow.resource_settings.default_resources is not None
+):
+    workflow.resource_settings.default_resources.set_resource(
+        "slurm_extra", f"--tmp={int(config['work_disk_gb'])}G"
+    )
+
+
 # With a cluster executor (e.g. --executor slurm, no --cores), give each group
 # job (one subject) its own pool of one GPU, so the GPU rules of a group run one
 # after another on that GPU instead of the group requesting several GPUs. The
