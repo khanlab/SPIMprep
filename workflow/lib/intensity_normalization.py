@@ -95,13 +95,44 @@ def overlap_log_ratio(a, b, thr, sigma=2.0, min_px=200, margin=2):
     return float(np.median(np.log(a[m] / b[m]))), n
 
 
+def overlap_log_ratios(a, b, mask_channel, thr, sigma=2.0, min_px=200, margin=2):
+    """Per-channel median log(a/b) over the same tissue pixels for all channels.
+
+    a, b: (c, z, y, x) arrays covering the same world region. Tissue = smoothed
+    mask_channel above thr in both tiles (tissue vs background does not depend on
+    the stain; per-channel thresholds drop most overlaps for sparse stains).
+    Returns a list of (log_ratio, n_pixels) per channel.
+    """
+    from scipy import ndimage as ndi
+
+    sm = lambda x: ndi.gaussian_filter(x.astype(np.float32), (0, sigma, sigma))
+    ma, mb = sm(a[mask_channel]), sm(b[mask_channel])
+    m = (ma > thr) & (mb > thr)
+    if margin:
+        m[:, :margin] = m[:, -margin:] = False
+        m[:, :, :margin] = m[:, :, -margin:] = False
+    out = []
+    for c in range(a.shape[0]):
+        ac = ma if c == mask_channel else sm(a[c])
+        bc = mb if c == mask_channel else sm(b[c])
+        mc = m & (ac > 0) & (bc > 0)
+        n = int(mc.sum())
+        out.append(
+            (float(np.median(np.log(ac[mc] / bc[mc]))) if n >= min_px else np.nan, n)
+        )
+    return out
+
+
 # ---------------------------------------------------------------------------
 # groupwise resolution
 # ---------------------------------------------------------------------------
 
 
-def solve_gains(n_views, pairs, log_ratios, weights=None):
+def solve_gains(n_views, pairs, log_ratios, weights=None, ridge=0.0):
     """Least-squares log gains g (mean 0) with g_i - g_j ~ r_ij.
+
+    ridge: weight (relative to the median pair weight) of a pull of every gain
+    towards 0, so views constrained by few overlaps are not over-corrected.
 
     pairs: list of (i, j); log_ratios: r_ij (nan entries ignored); weights: w_ij.
     Views not connected to any measured pair get gain 0 (no correction); each
@@ -139,14 +170,23 @@ def solve_gains(n_views, pairs, log_ratios, weights=None):
             for k, ((i, j), good) in enumerate(zip(pairs, ok))
             if good and i in idx
         ]
-        A = np.zeros((len(rows) + 1, len(members)))
-        b = np.zeros(len(rows) + 1)
-        sw = np.ones(len(rows) + 1)
+        nm = len(members)
+        n_ridge = nm if ridge > 0 else 0
+        A = np.zeros((len(rows) + 1 + n_ridge, nm))
+        b = np.zeros(len(rows) + 1 + n_ridge)
+        sw = np.ones(len(rows) + 1 + n_ridge)
         for q, (k, i, j) in enumerate(rows):
             A[q, idx[i]], A[q, idx[j]] = 1.0, -1.0
             b[q] = r[k]
             sw[q] = np.sqrt(w[k])
-        A[-1, :] = 1.0  # gauge: mean gain 0 within the component
+        q0 = len(rows)
+        A[q0, :] = 1.0  # gauge: mean gain 0 within the component
+        sw[q0] = np.sqrt(np.median(w[ok]))
+        if n_ridge:
+            lam = ridge * np.median(w[ok])
+            for v in range(nm):
+                A[q0 + 1 + v, v] = 1.0
+                sw[q0 + 1 + v] = np.sqrt(lam)
         sol = np.linalg.lstsq(A * sw[:, None], b * sw, rcond=None)[0]
         for v, k in idx.items():
             g[v] = sol[k]
