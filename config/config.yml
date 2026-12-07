@@ -8,6 +8,11 @@ remote_creds: '~/.config/gcloud/application_default_credentials.json' #this is n
 
 use_zipstore: False #if True, produce SPIM.ome.zarr.zip instead of SPIM.ome.zarr
 
+# node-local disk (GB) requested from slurm for each subject's preproc group job when
+# `work` is node-local (raw + flatfield-corrected zarrs, fused OME-Zarr, staged .ims);
+# empty to not request any
+work_disk_gb: 2500
+
 # GPU use: auto (GPU if the environment has cupy, i.e. the `gpu` pixi env; CPU
 # otherwise, e.g. the `default` env), true or false. Sets the BaSiC device and the
 # fusion backend/workers when those are `auto`, and the GPU requests of those rules.
