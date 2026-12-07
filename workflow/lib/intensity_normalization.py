@@ -98,6 +98,15 @@ def overlap_log_ratio(a, b, thr, sigma=2.0, min_px=200, margin=2):
 def overlap_log_ratios(a, b, mask_channel, thr, sigma=2.0, min_px=200, margin=2):
     """Per-channel median log(a/b) over the same tissue pixels for all channels.
 
+    mask_channel: a channel index (tissue = that channel above thr) or "union"
+    (tissue = any channel above its own threshold; thr is then a list).
+    """
+    return _overlap_log_ratios(a, b, mask_channel, thr, sigma, min_px, margin)
+
+
+def _overlap_log_ratios(a, b, mask_channel, thr, sigma=2.0, min_px=200, margin=2):
+    """Per-channel median log(a/b) over the same tissue pixels for all channels.
+
     a, b: (c, z, y, x) arrays covering the same world region. Tissue = smoothed
     mask_channel above thr in both tiles (tissue vs background does not depend on
     the stain; per-channel thresholds drop most overlaps for sparse stains).
@@ -106,15 +115,20 @@ def overlap_log_ratios(a, b, mask_channel, thr, sigma=2.0, min_px=200, margin=2)
     from scipy import ndimage as ndi
 
     sm = lambda x: ndi.gaussian_filter(x.astype(np.float32), (0, sigma, sigma))
-    ma, mb = sm(a[mask_channel]), sm(b[mask_channel])
-    m = (ma > thr) & (mb > thr)
+    smoothed_a = [sm(a[c]) for c in range(a.shape[0])]
+    smoothed_b = [sm(b[c]) for c in range(b.shape[0])]
+    if mask_channel == "union":
+        m = np.zeros(smoothed_a[0].shape, bool)
+        for c in range(a.shape[0]):
+            m |= (smoothed_a[c] > thr[c]) & (smoothed_b[c] > thr[c])
+    else:
+        m = (smoothed_a[mask_channel] > thr) & (smoothed_b[mask_channel] > thr)
     if margin:
         m[:, :margin] = m[:, -margin:] = False
         m[:, :, :margin] = m[:, :, -margin:] = False
     out = []
     for c in range(a.shape[0]):
-        ac = ma if c == mask_channel else sm(a[c])
-        bc = mb if c == mask_channel else sm(b[c])
+        ac, bc = smoothed_a[c], smoothed_b[c]
         mc = m & (ac > 0) & (bc > 0)
         n = int(mc.sum())
         out.append(
@@ -194,6 +208,61 @@ def solve_gains(n_views, pairs, log_ratios, weights=None, ridge=0.0):
         if good:
             res[k] = r[k] - (g[i] - g[j])
     return g, res
+
+
+def solve_gains_robust(
+    n_views, pairs, log_ratios, weights=None, ridge=0.0, n_iter=5, k=1.345
+):
+    """solve_gains with iteratively reweighted least squares (Huber weights,
+    scale from the median absolute residual), so overlaps that disagree with the
+    rest (misregistration, little tissue, edge effects) count less."""
+    w0 = np.ones(len(log_ratios)) if weights is None else np.asarray(weights, float)
+    w = w0.copy()
+    g, res = solve_gains(n_views, pairs, log_ratios, w, ridge=ridge)
+    for _ in range(n_iter):
+        ok = np.isfinite(res)
+        if ok.sum() < 3:
+            break
+        scale = 1.4826 * np.median(np.abs(res[ok])) + 1e-6
+        u = np.abs(np.nan_to_num(res)) / (k * scale)
+        w = w0 * np.where(u <= 1, 1.0, 1.0 / np.maximum(u, 1e-12))
+        g, res = solve_gains(n_views, pairs, log_ratios, w, ridge=ridge)
+    return g, res, w
+
+
+def tissue_threshold(sample):
+    """Tissue / background threshold: Otsu on log intensities. Linear Otsu splits
+    bright structures (e.g. vessels) from everything else: on AS70F5 CD31 it kept
+    3% of pixels, log Otsu 66% (the tissue)."""
+    from skimage.filters import threshold_otsu
+
+    s = np.asarray(sample, np.float32)
+    return float(np.expm1(threshold_otsu(np.log1p(np.maximum(s, 0)))))
+
+
+# ---------------------------------------------------------------------------
+# overlap scoring (channel selection)
+# ---------------------------------------------------------------------------
+
+
+def best_shift_ncc(a, b, max_shift):
+    """Max normalised cross-correlation between 2D images a and b over integer
+    shifts up to max_shift (pixels) in each axis; returns (ncc, dy, dx)."""
+    best = (-1.0, 0, 0)
+    ny, nx = a.shape
+    for dy in range(-max_shift, max_shift + 1):
+        for dx in range(-max_shift, max_shift + 1):
+            sa = a[max(0, dy) : ny + min(0, dy), max(0, dx) : nx + min(0, dx)]
+            sb = b[max(0, -dy) : ny + min(0, -dy), max(0, -dx) : nx + min(0, -dx)]
+            if sa.size < 64:
+                continue
+            p, q = sa - sa.mean(), sb - sb.mean()
+            den = np.sqrt((p * p).sum() * (q * q).sum())
+            if den > 0:
+                v = float((p * q).sum() / den)
+                if v > best[0]:
+                    best = (v, dy, dx)
+    return best
 
 
 def smooth_along_axis(values, valid, sigma):

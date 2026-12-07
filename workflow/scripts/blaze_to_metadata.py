@@ -158,9 +158,7 @@ if is_tiled:
     metadata_tile_files = {
         chunk: [
             os.path.basename(
-                in_tif_pattern.format(
-                    tilex=tx, tiley=ty, prefix=prefixes[0], channel=c
-                )
+                in_tif_pattern.format(tilex=tx, tiley=ty, prefix=prefixes[0], channel=c)
             )
             for c in channels
         ]

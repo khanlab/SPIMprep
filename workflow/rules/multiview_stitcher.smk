@@ -1,4 +1,65 @@
 
+rule score_overlap_channels:
+    """score each channel on the tile overlaps (tissue coverage, cross-correlation)
+    and select the channel used for registration (config registration_channel:
+    auto, a stain name or a channel index)"""
+    input:
+        zarr=bids(
+            root=work,
+            subject="{subject}",
+            datatype="micr",
+            sample="{sample}",
+            acq="{acq}",
+            desc="{desc}",
+            suffix="SPIM.zarr",
+        ),
+        metadata_json=rules.copy_blaze_metadata.output.metadata_json,
+    params:
+        channels=get_stains,
+        selection=config.get("registration_channel", "auto"),
+        opts=config.get("overlap_scoring", {}),
+    output:
+        json=bids(
+            root="qc",
+            datatype="overlap_channels",
+            subject="{subject}",
+            sample="{sample}",
+            acq="{acq}",
+            desc="{desc}",
+            suffix="channelscores.json",
+        ),
+    benchmark:
+        bids(
+            root="benchmarks",
+            datatype="score_overlap_channels",
+            subject="{subject}",
+            sample="{sample}",
+            acq="{acq}",
+            desc="{desc}",
+            suffix="benchmark.tsv",
+        )
+    log:
+        bids(
+            root="logs",
+            datatype="score_overlap_channels",
+            subject="{subject}",
+            sample="{sample}",
+            acq="{acq}",
+            desc="{desc}",
+            suffix="log.txt",
+        ),
+    threads: 32
+    resources:
+        mem_mb=16000,
+        runtime=60,
+    group:
+        "preproc"
+    container:
+        None
+    script:
+        "../scripts/score_overlap_channels.py"
+
+
 rule mvstitcher_registration:
     input:
         **get_storage_creds(),
@@ -12,11 +73,11 @@ rule mvstitcher_registration:
             suffix="SPIM.zarr",
         ),
         metadata_json=rules.copy_blaze_metadata.output.metadata_json,
+        channel_json=rules.score_overlap_channels.output.json,
     params:
         channels=get_stains,
         registration_opts=config["multiview_stitcher"]["registration"],
         fusion_opts=config["multiview_stitcher"]["fusion"],
-        reg_channel_index=1,  #later can make this a parameter chosen based on stains
         n_parallel_pairwise_regs=config["multiview_stitcher"].get(
             "n_parallel_pairwise_regs", 64
         ),
@@ -151,10 +212,18 @@ rule estimate_tile_gains:
             desc="mvstitched{desc}".format(desc=get_fusion_input_desc()),
             suffix="affines.npz",
         ),
+        channel_json=bids(
+            root="qc",
+            datatype="overlap_channels",
+            subject="{subject}",
+            sample="{sample}",
+            acq="{acq}",
+            desc="{desc}".format(desc=get_fusion_input_desc()),
+            suffix="channelscores.json",
+        ),
     params:
         opts=config.get("intensity_normalization", {}),
         channels=get_stains,
-        reg_channel_index=1,
     output:
         gains=temp(
             bids(
@@ -249,7 +318,6 @@ rule mvstitcher_fusion:
             backend=get_fusion_backend(),
             suffix="fusionstats.json",
         ),
-        reg_channel_index=1,  #later can make this a parameter chosen based on stains
         uri=get_output_ome_zarr_uri(),
         storage_provider_settings=workflow.storage_provider_settings,
     output:

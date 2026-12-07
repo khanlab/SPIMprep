@@ -77,6 +77,9 @@ with ProcessPoolExecutor(snakemake.threads, mp_context=mp.get_context("fork")) a
     for i, f in enumerate(as_completed(futs)):
         total += f.result()
         if i % max(1, len(tasks) // 20) == 0:
-            print(f"{i+1}/{len(tasks)} {total/1e9:.1f} GB {time.time()-t0:.0f}s", flush=True)
+            print(
+                f"{i+1}/{len(tasks)} {total/1e9:.1f} GB {time.time()-t0:.0f}s",
+                flush=True,
+            )
 dt = time.time() - t0
 print(f"corrected {total/1e9:.1f} GB in {dt:.1f}s ({total/1e9/dt:.2f} GB/s)")

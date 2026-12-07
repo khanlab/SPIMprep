@@ -86,7 +86,7 @@ n_tiles, n_chans, n_z, n_y, n_x = darr.shape
 with open(snakemake.input.metadata_json) as fp:
     metadata = json.load(fp)
 
-reg_channel = metadata["channels"][snakemake.params.reg_channel_index]
+reg_channel = metadata["channels"][0]  # tile offsets are the same for every channel
 affines_npz = np.load(snakemake.input.affines)
 
 # per-tile intensity gains (estimate_tile_gains), applied lazily per chunk:

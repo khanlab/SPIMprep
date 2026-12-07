@@ -43,14 +43,14 @@ zc = int(arr.chunks[2])
 zc = zc * max(1, -(-int(opts.get("z_bin", 256)) // zc))
 md = json.load(open(snakemake.input.metadata_json))
 aff = np.load(snakemake.input.affines)
-reg_channel = md["channels"][params.reg_channel_index]
+key_ch = md["channels"][0]  # tile offsets are the same for every channel
 spacing = np.array(
     [md["physical_size_z"], md["physical_size_y"], md["physical_size_x"]], float
 )
 tiles = list(md["chunks"])
 origins, affines = [], []
 for t in tiles:
-    k = f"tile-{t}_chan-{reg_channel}_z-0000"
+    k = f"tile-{t}_chan-{key_ch}_z-0000"
     # same convention as mvstitcher_fusion.py
     origins.append(
         [
@@ -75,7 +75,6 @@ overlaps = [
 print(f"{n_tiles} tiles, {len(overlaps)} overlapping pairs", flush=True)
 
 # tissue threshold per channel (Otsu on a sample of downsampled planes)
-from skimage.filters import threshold_otsu  # noqa: E402
 
 rng = np.random.default_rng(0)
 sample = [
@@ -83,10 +82,17 @@ sample = [
     for t, z in zip(rng.integers(0, n_tiles, 64), rng.integers(0, n_z, 64))
 ]
 sample = np.stack(sample).astype(np.float32)  # (64, c, y, x)
-# tissue mask from the registration channel, shared by all channels
-mask_ch = int(opts.get("mask_channel", params.reg_channel_index))
-thr = float(threshold_otsu(sample[:, mask_ch]))
-print(f"tissue threshold (channel {mask_ch}, Otsu): {thr:.1f}", flush=True)
+# tissue mask shared by all channels: "union" (tissue in any channel, each above
+# its own log-Otsu threshold) or "selected" (the channel chosen by
+# score_overlap_channels, also used for registration)
+mask_mode = opts.get("mask", "union")
+if mask_mode == "selected":
+    mask_ch = int(json.load(open(snakemake.input.channel_json))["selected_index"])
+    thr = inorm.tissue_threshold(sample[:, mask_ch])
+else:
+    mask_ch = "union"
+    thr = [inorm.tissue_threshold(sample[:, c]) for c in range(n_ch)]
+print(f"tissue mask: {mask_ch}, thresholds {thr}", flush=True)
 
 # tasks: (pair index, z chunk)
 z_bins = list(range(0, n_z, zc))
@@ -143,12 +149,20 @@ for p, b, out in results:
 pairs = [(i, j) for i, j, _ in overlaps]
 
 log_gains = np.zeros((n_tiles, n_ch, n_bins))
-qc = {"mode": mode, "n_pairs": n_pairs, "n_z_bins": n_bins, "channels": {}}
+qc = {
+    "mode": mode,
+    "mask": str(mask_ch),
+    "n_pairs": n_pairs,
+    "n_z_bins": n_bins,
+    "channels": {},
+    "tiles": [int(t) for t in tiles],
+    "pairs": [[int(tiles[i]), int(tiles[j])] for i, j in pairs],
+}
 for c in range(n_ch):
     # pair ratio over all z: weighted mean of the z-chunk medians
     wsum = W[c].sum(1)
     r_all = np.where(wsum > 0, np.nansum(R[c] * W[c], 1) / np.maximum(wsum, 1), np.nan)
-    g_tile, res_tile = inorm.solve_gains(
+    g_tile, res_tile, w_robust = inorm.solve_gains_robust(
         n_tiles, pairs, r_all, np.sqrt(wsum), ridge=ridge
     )
     if mode == "tile_z":
