@@ -52,7 +52,7 @@ in_zarr = snakemake.input.zarr
 
 darr = da.from_zarr(in_zarr)
 
-(n_tiles, n_chans, n_z, n_x, n_y) = darr.shape
+n_tiles, n_chans, n_z, n_x, n_y = darr.shape
 
 # read metadata json
 with open(snakemake.input.metadata_json) as fp:
@@ -66,7 +66,15 @@ curr_transform_key = "affine_metadata"
 new_transform_key = "affine_registered"
 
 
-channel = metadata["channels"][snakemake.params.reg_channel_index]
+# registration channel: chosen by score_overlap_channels (most robust tile
+# overlaps, or the configured override)
+if snakemake.input.get("channel_json"):
+    with open(snakemake.input.channel_json) as fp:
+        reg_channel_index = int(json.load(fp)["selected_index"])
+else:
+    reg_channel_index = int(snakemake.params.get("reg_channel_index", 0))
+print(f"registration channel: {reg_channel_index}", flush=True)
+channel = metadata["channels"][0]  # tile offsets are the same for every channel
 
 # get tile means for calculating whether a tile contains the sample or not
 
@@ -75,7 +83,7 @@ channel = metadata["channels"][snakemake.params.reg_channel_index]
 # Resulting shape: (num_tiles, z, y, x)
 # (subsample z for speed -- this only needs a rough per-tile mean)
 z_step = max(1, n_z // 64)
-selected = darr[:, snakemake.params.reg_channel_index, ::z_step, :, :]
+selected = darr[:, reg_channel_index, ::z_step, :, :]
 
 # Compute mean across spatial dimensions per tile
 # Resulting shape: (num_tiles,)
@@ -134,7 +142,7 @@ print("performing stitching registration")
 with dask.config.set(scheduler="threads"), ProgressBar():
     reg_result = registration.register(
         [msim for i, msim in enumerate(msims) if contain_sample[i]],
-        reg_channel_index=snakemake.params.reg_channel_index,
+        reg_channel_index=reg_channel_index,
         transform_key=curr_transform_key,
         new_transform_key=new_transform_key,
         pre_registration_pruning_method="keep_axis_aligned",

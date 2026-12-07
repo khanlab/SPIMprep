@@ -68,6 +68,16 @@ basic_flatfield_corr:
     working_size: tile # tile: the sampled planes' own shape (full aspect, e.g. 640 x 109); or an int / [y, x]
     # smoothness_flatfield: unset = BaSiC's automatic value
 
+# channel used for registration: auto (the channel with the most robust tile
+# overlaps: tissue coverage x cross-correlation, see qc/.../channelscores.json), or a
+# stain name / channel index to override
+registration_channel: auto
+overlap_scoring:
+  n_z: 6 # z positions sampled per overlap
+  downsample: 4 # y/x downsampling of the overlap regions
+  max_shift_px: 32 # shift search for the cross-correlation (stage positions are approximate)
+  min_tissue_fraction: 0.2 # overlaps with less tissue (in both tiles) are not scored
+
 # per-tile intensity equalisation between registration and fusion: log gains per tile
 # (and channel) from all registered tile overlaps by least squares, applied to the
 # tiles during fusion (testing/basic_eval: seam mismatch is mostly per-tile gain)
@@ -79,7 +89,7 @@ intensity_normalization:
   downsample: 4 # y/x downsampling of the overlap regions
   max_abs_log_gain: 0.7 # clamp gains to [1/2, 2]
   ridge: 0.05 # pull of each gain towards 1 (relative to a median overlap), so tiles with few overlaps are not over-corrected
-  # mask_channel: tissue mask channel for all channels (default: the registration channel)
+  mask: union # tissue pixels for the overlap ratios: union (tissue in any channel) or selected (the registration channel)
 
 multiview_stitcher:
   registration:
