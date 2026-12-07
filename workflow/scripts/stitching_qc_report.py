@@ -53,7 +53,8 @@ details{margin:6px 0}summary{cursor:pointer;color:var(--text-secondary);font-siz
 svg text{fill:var(--text-secondary);font-size:11px}svg .val{fill:var(--text-primary)}
 .legend{display:flex;gap:14px;font-size:12.5px;color:var(--text-secondary);margin:4px 0}
 .legend span::before{content:"";display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;background:var(--c)}
-.seamimg{overflow-x:auto;max-width:100%%;margin:4px 0 10px}.seamimg svg{display:block}
+.seampair{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-start}
+.seamimg{overflow-x:auto;max-width:100%%;margin:4px 0 10px}.seamimg svg{display:block}.seamimg figcaption{font-size:12.5px;color:var(--text-secondary);margin-bottom:2px}
 .imgrow{display:flex;flex-wrap:wrap;gap:12px}.imgrow figure{margin:0}.imgrow figcaption{font-size:12.5px;color:var(--text-secondary)}
 img{max-width:100%%;border-radius:4px}
 """ % (*CAT, *CAT_DARK, *CAT_DARK)
@@ -398,9 +399,10 @@ def seam_overlaps(md, affines_path, gains_qc, sel_name):
 
 
 def choose_seams(overlaps, n_seams, pairs_override=None, min_tissue=0.5):
-    """Seams to show: requested pairs, then per orientation (among overlaps whose
-    best window is mostly tissue) one with a typical and one with the largest
-    mismatch after gains; without gains QC, the overlaps with the most tissue."""
+    """Seams to show: requested pairs, then per orientation n/2 seams among the
+    overlaps whose best window is mostly tissue, spread from the median to the
+    largest mismatch after gains (always including the largest); without gains
+    QC, the overlaps with the most tissue."""
     chosen = []
     for pr in pairs_override or []:
         for o in overlaps:
@@ -411,19 +413,19 @@ def choose_seams(overlaps, n_seams, pairs_override=None, min_tissue=0.5):
     for axis in (2, 1):
         cand = [o for o in overlaps if o["axis"] == axis and o not in chosen and o["tissue"] >= min_tissue]
         if not cand:  # little tissue anywhere: best available
-            cand = sorted([o for o in overlaps if o["axis"] == axis and o not in chosen], key=lambda o: -o["tissue"])[:3]
+            cand = sorted([o for o in overlaps if o["axis"] == axis and o not in chosen], key=lambda o: -o["tissue"])[:per_axis]
         meas = sorted([o for o in cand if o["mism"] is not None], key=lambda o: o["mism"])
-        picks = []
         if meas:
-            typ, worst = meas[len(meas) // 2], meas[-1]
-            typ["why"] = f"typical mismatch after gains ({typ['mism'] * 100:.1f}%)"
-            worst["why"] = f"largest mismatch after gains ({worst['mism'] * 100:.1f}%)"
-            picks = [typ] if typ is worst else [typ, worst]
+            idx = sorted({int(round(v)) for v in np.linspace((len(meas) - 1) / 2, len(meas) - 1, per_axis)})
+            for k in idx:
+                o = meas[k]
+                rank = "largest" if k == len(meas) - 1 else f"percentile {100 * k / max(1, len(meas) - 1):.0f}"
+                o["why"] = f"mismatch after gains {o['mism'] * 100:.1f}% ({rank} of {len(meas)})"
+                chosen.append(o)
         else:
-            picks = sorted(cand, key=lambda o: -o["tissue"])
-            for o in picks:
+            for o in sorted(cand, key=lambda o: -o["tissue"])[:per_axis]:
                 o["why"] = f"tissue {o['tissue'] * 100:.0f}% of the overlap"
-        chosen += picks[:per_axis]
+                chosen.append(o)
     return chosen
 
 
@@ -475,7 +477,7 @@ def seam_crop(reader, ov, f_origin, spacing, length_px=1024, margin_px=200, z_sl
         mips.append(m if ax == 2 else m.T)  # rows along the seam
     band = (int(np.floor(lo[ax])) - c0, int(np.ceil(hi[ax])) - c0)
     return dict(mips=np.stack(mips), band=band, z=(z0, z0 + z_slab), along=(a0, a0 + L), across=(c0, c1),
-                axis="x" if ax == 2 else "y")
+                axis="x" if ax == 2 else "y", box=full)
 
 
 def jpeg_b64(im8, quality=90):
@@ -486,11 +488,15 @@ def jpeg_b64(im8, quality=90):
     return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
 
 
-def seam_figure(mip, band, label):
+def contrast(mip):
+    v = mip[mip > 0]
+    return tuple(np.percentile(v, [0.5, 99.8])) if v.size else (0.0, 1.0)
+
+
+def seam_figure(mip, band, label, clim=None, caption=None):
     """Full-resolution image (1:1 pixels, scrolls if wider than the page) with the
     overlap band marked by ticks above and below the image, not over the data."""
-    v = mip[mip > 0]
-    lo, hi = np.percentile(v, [0.5, 99.8]) if v.size else (0, 1)
+    lo, hi = clim or contrast(mip)
     im8 = (np.clip((mip - lo) / (hi - lo + 1e-9), 0, 1) * 255).astype(np.uint8)
     h, w = im8.shape
     t = 8
@@ -498,8 +504,54 @@ def seam_figure(mip, band, label):
         f'<line x1="{x}" x2="{x}" y1="0" y2="{t - 1}" stroke="var(--series-2)" stroke-width="2"/>'
         f'<line x1="{x}" x2="{x}" y1="{h + t + 1}" y2="{h + 2 * t}" stroke="var(--series-2)" stroke-width="2"/>'
         for x in band)
-    return (f"<div class='seamimg'><svg width='{w}' height='{h + 2 * t}' viewBox='0 0 {w} {h + 2 * t}' role='img' aria-label='{esc(label)}'>"
-            f"<title>{esc(label)}</title>{ticks}<image href='{jpeg_b64(im8)}' x='0' y='{t}' width='{w}' height='{h}' style='image-rendering:pixelated'/></svg></div>")
+    cap = f"<figcaption>{esc(caption)}</figcaption>" if caption else ""
+    return (f"<figure class='seamimg'>{cap}<svg width='{w}' height='{h + 2 * t}' viewBox='0 0 {w} {h + 2 * t}' role='img' aria-label='{esc(label)}'>"
+            f"<title>{esc(label)}</title>{ticks}<image href='{jpeg_b64(im8)}' x='0' y='{t}' width='{w}' height='{h}' style='image-rendering:pixelated'/></svg></figure>")
+
+
+def stage_fuser(inp, md, stains):
+    """Fuses boxes of the output from the tiles at stage positions (no
+    registration) and with registration, with multiview-stitcher as in the
+    fusion step (same gains). None without the tile zarr."""
+    tiles_zarr = getattr(inp, "tiles_zarr", None)
+    if not tiles_zarr or not os.path.exists(tiles_zarr):
+        return None
+    import sys
+
+    import dask.array as da
+
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+    from lib import fusion_inputs
+
+    fusion_inputs.disable_cupy_clear()
+    darr = da.from_zarr(tiles_zarr)
+    tile_scale, _ = fusion_inputs.tile_gain_scaler(getattr(inp, "gains", None), darr.shape[2])
+    aff = np.load(inp.affines) if inp.affines and os.path.exists(inp.affines) else None
+    names = list(getattr(inp, "tiles_channels", None) or stains)
+    if len(names) != darr.shape[1]:
+        names = [str(c) for c in range(darr.shape[1])]
+    sims = fusion_inputs.build_sims(darr, md, aff, names, tile_scale)
+    osp = fusion_inputs.fused_stack_properties(sims)
+    origin = np.array([osp["origin"][d] for d in "zyx"], float)
+    spacing = np.array([osp["spacing"][d] for d in "zyx"], float)
+
+    def fuse(box, transform_key, channels=None):
+        """box: ((z0, z1), (y0, y1), (x0, x1)) in fused voxels -> (c, z, y, x)"""
+        o = origin + spacing * np.array([b[0] for b in box])
+        shape = [b[1] - b[0] for b in box]
+        use = sims if channels is None else [sim.sel(c=list(channels)) for sim in sims]
+        return fusion_inputs.fuse_box(use, transform_key, o, spacing, shape)
+
+    fuse.channels = names
+    fuse.origin = origin
+    return fuse
+
+
+def ncc(a, b):
+    a, b = a.astype(np.float64).ravel(), b.astype(np.float64).ravel()
+    a, b = a - a.mean(), b - b.mean()
+    d = np.sqrt((a * a).sum() * (b * b).sum())
+    return float((a * b).sum() / d) if d > 0 else float("nan")
 
 
 def seams_section(inp, md, stains, sel_name, gq, opts):
@@ -517,19 +569,41 @@ def seams_section(inp, md, stains, sel_name, gq, opts):
     for ov in overlaps:
         ov["sel_c"] = sel_c
         place_seam(reader, ov, f_origin, spacing, thr, lv, length_px, z_slab)
-    seams = choose_seams(overlaps, int(opts.get("n", 4)), opts.get("pairs"), float(opts.get("min_tissue", 0.5)))
+    seams = choose_seams(overlaps, int(opts.get("n", 8)), opts.get("pairs"), float(opts.get("min_tissue", 0.5)))
+    fuse = stage_fuser(inp, md, stains) if opts.get("unregistered", True) else None
+    aff = np.load(inp.affines) if inp.affines and os.path.exists(inp.affines) else None
     out = ["<h2>Seams</h2><p class='sub'>Fused volume at full resolution (1 image pixel = 1 voxel) around the overlap of two "
            f"neighbouring tiles: maximum projection over {z_slab} z planes, placed where the overlap is most covered by tissue "
-           f"({esc(sel_name)}). Shown per orientation: a typical seam and the one with the largest mismatch after the gains, among "
+           f"({esc(sel_name)}). Per orientation, seams are spread from the median to the largest mismatch after the gains, among "
            f"overlaps that are at least {float(opts.get('min_tissue', 0.5)) * 100:.0f}% tissue. Orange ticks above and below mark the overlap; "
-           "the seam runs vertically in every image. The chart is the mean intensity across the seam, divided by the channel's median.</p>"]
+           "the seam runs vertically in every image. The chart is the mean intensity across the seam (fused output), divided by the channel's median."
+           + (" Left: the same box fused from the tiles at their stage positions (no registration; same gains and blending), "
+              "right: the fused output (registered); both with the same contrast." if fuse else "") + "</p>"]
     for ov in seams:
         sc = seam_crop(reader, ov, f_origin, spacing, length_px, margin_px, z_slab)
         neigh = "side by side in x" if sc["axis"] == "x" else "stacked in y (image rotated)"
+        shift = ""
+        if aff is not None:
+            # registration: displacement of tile b relative to tile a (voxels, zyx)
+            d = (aff[f"tile_{ov['b']}"][:3, 3] - aff[f"tile_{ov['a']}"][:3, 3]) / spacing
+            shift = f"; registration moved tile {ov['b']} by ({d[0]:+.1f}, {d[1]:+.1f}, {d[2]:+.1f}) voxels (z, y, x) relative to {ov['a']}"
+        stage = check = None
+        if fuse is not None:
+            stage = fuse(sc["box"], "affine_metadata").max(axis=1)  # (c, y, x)
+            if sc["axis"] == "y":
+                stage = stage.transpose(0, 2, 1)
+            # consistency check: the registration channel re-fused with
+            # registration should reproduce the fused output
+            name = sel_name if sel_name in fuse.channels else fuse.channels[0]
+            reg = fuse(sc["box"], "affine_registered", [name]).max(axis=1)[0]
+            if sc["axis"] == "y":
+                reg = reg.T
+            check = ncc(reg, sc["mips"][stains.index(name) if name in stains else 0])
         head = (f"<h3>tiles {ov['a']} – {ov['b']} ({neigh}): {esc(ov.get('why', ''))}</h3>"
                 f"<div class='muted'>fused voxels z {sc['z'][0]}–{sc['z'][1]}, along the seam {sc['along'][0]}–{sc['along'][1]}, "
                 f"across {sc['across'][0]}–{sc['across'][1]}; overlap {sc['band'][1] - sc['band'][0]} px wide, "
-                f"{ov['tissue'] * 100:.0f}% tissue</div>")
+                f"{ov['tissue'] * 100:.0f}% tissue{esc(shift)}"
+                + (f"; re-fused with registration vs output: NCC {check:.3f}" if check is not None else "") + "</div>")
         xs = np.arange(sc["mips"].shape[2])
         series = []
         for c in range(sc["mips"].shape[0]):
@@ -541,8 +615,13 @@ def seams_section(inp, md, stains, sel_name, gq, opts):
         imgs = []
         for c in range(sc["mips"].shape[0]):
             name = stains[c] if c < len(stains) else str(c)
-            imgs.append(f"<details{' open' if c == sel_c else ''}><summary>{esc(name)}</summary>"
-                        + seam_figure(sc["mips"][c], sc["band"], f"tiles {ov['a']}–{ov['b']}, {name}") + "</details>")
+            clim = contrast(sc["mips"][c])
+            figs = seam_figure(sc["mips"][c], sc["band"], f"tiles {ov['a']}–{ov['b']}, {name}, registered", clim,
+                               "registered (fused output)" if fuse else None)
+            if stage is not None and name in fuse.channels:
+                figs = seam_figure(stage[fuse.channels.index(name)], sc["band"], f"tiles {ov['a']}–{ov['b']}, {name}, stage positions",
+                                   clim, "stage positions (no registration)") + figs
+            imgs.append(f"<details{' open' if c == sel_c else ''}><summary>{esc(name)}</summary><div class='seampair'>{figs}</div></details>")
         out.append(head + chart + "".join(imgs))
     return "".join(out)
 
@@ -726,6 +805,8 @@ if __name__ == "__main__" and "snakemake" in globals():
         benchmark_glob=sm.params.benchmark_glob,
         settings=sm.params.settings,
         seam_opts=sm.params.get("seam_opts", {}),
+        tiles_zarr=sm.input.get("tiles_zarr"),
+        gains=sm.input.get("gains"),
     )
     with open(sm.output.html, "w") as fp:
         fp.write(build(inp))
