@@ -1,7 +1,7 @@
 # Imaris (.ims) output validation
 
 Scripts for checking `workflow/lib/ims_writer.py` and the stitched output against
-MACsiQ / ImarisConvert `.ims` files.
+reference (ImarisConvert) `.ims` files.
 
 ## 1. Writer vs ImarisConvert (bit-exact, small)
 
@@ -35,17 +35,17 @@ python -I verify_ims.py fused.ome.zarr out.ims 50
 Random level-0 chunks must be bit-identical to the zarr; random pyramid blocks must
 equal the truncated 2x2x2 mean of the level above; histograms sum to the voxel count.
 
-## 3. Our stitching vs MACsiQ (same brain)
+## 3. Our stitching vs a reference stitched `.ims` (same brain)
 
 ```bash
-python -I compare_stitching.py ours.ims macsiq.ims out/AS70F5_CD31 --channel-ours 1 --channel-ref 1 --level 3
+python -I compare_stitching.py ours.ims reference.ims out/AS70F5_CD31 --channel-ours 1 --channel-ref 1 --level 3
 ```
 
 Finds axis flips + translation (phase correlation one level coarser, refined by NCC),
 then reports global and per-block NCC, the linear intensity relation, and saves
-aligned slices (ours / MACsiQ / overlay / checkerboard) and a block-NCC map.
+aligned slices (ours / reference / overlay / checkerboard) and a block-NCC map.
 
-Note: the MACsiQ `.ims` files in `mouse_app_lecanemab_batch4/raw/ims_4x/` are not
-HDF5 (header `9b7a3800...`, look encrypted); `mouse_app_lecanemab_fibrinogen`,
+Note: the reference `.ims` files in `mouse_app_lecanemab_batch4/raw/ims_4x/` are not
+HDF5 (header `9b7a3800...`; incomplete copies with zero-filled tails); `mouse_app_lecanemab_fibrinogen`,
 `ki3_batch3`, `ki3_batch4` are readable. Fibrinogen AS70F5 has both raw 4x tiles
 and a readable `.ims`.

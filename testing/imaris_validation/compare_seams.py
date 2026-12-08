@@ -1,4 +1,4 @@
-"""Compare tile seams of our stitched .ims with a MACsiQ/ImarisConvert .ims.
+"""Compare tile seams of our stitched .ims with a reference stitched .ims.
 
 Uses the nominal tile layout from our SPIM.json (stage offsets) at full
 resolution (level 0):
@@ -329,7 +329,7 @@ def main():
         im = ax[k].imshow(
             grid[..., comp], cmap="RdBu_r", vmin=-lim, vmax=lim, aspect="auto"
         )
-        ax[k].set_title(f"tile placement, ours vs MACsiQ (minus median): {lab}")
+        ax[k].set_title(f"tile placement, ours vs reference (minus median): {lab}")
         ax[k].set_xlabel("tile column (x)")
         ax[k].set_ylabel("tile row (y)")
         fig.colorbar(im, ax=ax[k])
@@ -343,7 +343,7 @@ def main():
                     if x["image"] == img and x["kind"] == kind
                 ]
             )
-            labels.append(f"{'ours' if img == 'ours' else 'MACsiQ'}\n{kind}")
+            labels.append(f"{'ours' if img == 'ours' else 'reference'}\n{kind}")
     ax[2].boxplot(data, tick_labels=labels, showfliers=False)
     ax[2].axhline(1, color="k", lw=0.5)
     ax[2].set_title("seam sharpness: overlap band / single-tile flanks")
@@ -363,7 +363,7 @@ def main():
             bs, be = cols[x["seam"] + 1], cols[x["seam"]] + nx_t
             y0, y1 = x["seg"], x["seg"] + 512
             for c_, (nm, d, size, (oz, oy_, ox_)) in enumerate(
-                (("ours", do, so, (0, 0, 0)), ("MACsiQ", dr, sr, (gz, gy, gx)))
+                (("ours", do, so, (0, 0, 0)), ("reference", dr, sr, (gz, gy, gx)))
             ):
                 sl = read(
                     d,

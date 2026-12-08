@@ -1,4 +1,4 @@
-"""Compare our stitched .ims with a MACsiQ/ImarisConvert .ims of the same sample.
+"""Compare our stitched .ims with a reference stitched .ims of the same sample.
 
 Both files are read at a coarse pyramid level. The script
 1. reports sizes and physical extents,
@@ -197,9 +197,9 @@ def main():
         ax[row, 0].imshow(A, cmap="gray")
         ax[row, 0].set_title(f"ours {title}")
         ax[row, 1].imshow(Bv, cmap="gray")
-        ax[row, 1].set_title(f"MACsiQ {title}")
+        ax[row, 1].set_title(f"reference {title}")
         ax[row, 2].imshow(np.dstack([A, Bv, A]))
-        ax[row, 2].set_title("overlay (ours magenta, MACsiQ green)")
+        ax[row, 2].set_title("overlay (ours magenta, reference green)")
         ax[row, 3].imshow(cb, cmap="gray")
         ax[row, 3].set_title("checkerboard")
         for c in range(4):

@@ -5,7 +5,7 @@ command line (``python ims_writer.py in.ome.zarr out.ims``), so it can be reused
 by a simpler sequential tool / GUI later. Pure Python dependencies only
 (numpy, zarr, h5py); runs on Linux, macOS and Windows.
 
-The layout mirrors files written by ImarisConvert 11 (as used by MACsiQ):
+The layout mirrors files written by ImarisConvert 11:
 
 - ``DataSet/ResolutionLevel {r}/TimePoint 0/Channel {c}/Data``: uint16,
   chunks (z, y, x) = (32, 128, 128), gzip level 2, no shuffle; arrays are
