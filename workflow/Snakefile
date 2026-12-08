@@ -35,10 +35,7 @@ include: "rules/common.smk"
 # ran out during flatfield correction). The slurm executor ignores disk_mb, so this
 # goes through slurm_extra, as a default for all rules (string resources must be the
 # same for every job of a group); it has no effect on local runs.
-if (
-    config.get("work_disk_gb")
-    and workflow.resource_settings.default_resources is not None
-):
+if config.get("work_disk_gb") and workflow.resource_settings.default_resources is not None:
     workflow.resource_settings.default_resources.set_resource(
         "slurm_extra", f"--tmp={int(config['work_disk_gb'])}G"
     )
@@ -59,8 +56,8 @@ if (
     workflow.register_resource("gpu", 1)
 
 
-resource_scopes:
-    gpu="local",
+# (same as a `resource_scopes:` directive, which snakefmt 0.11 cannot parse)
+workflow.resourcescope(gpu="local")
 
 
 rule all:

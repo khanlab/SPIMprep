@@ -8,10 +8,10 @@ when available (params.device: 'cuda', 'cpu' or 'auto').
 
 import contextlib
 import json
+import multiprocessing as mp
 import os
 import tempfile
 import time
-import multiprocessing as mp
 from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np

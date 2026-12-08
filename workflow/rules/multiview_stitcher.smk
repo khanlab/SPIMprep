@@ -381,7 +381,9 @@ rule stitching_qc_report:
         },
     output:
         html=remote_file(
-            Path(root) / "qc" / "sub-{subject}_sample-{sample}_acq-{acq}_stitchingqc.html"
+            Path(root)
+            / "qc"
+            / "sub-{subject}_sample-{sample}_acq-{acq}_stitchingqc.html"
         ),
     log:
         bids(

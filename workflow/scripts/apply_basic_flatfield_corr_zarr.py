@@ -7,8 +7,8 @@ process pool (zarr-python 3 does not scale with threads) and written straight in
 from plane-chunks to 3D blocks, which needs a lot of memory/scheduler overhead).
 """
 
-import time
 import multiprocessing as mp
+import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 

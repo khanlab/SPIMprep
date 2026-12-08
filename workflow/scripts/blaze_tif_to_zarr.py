@@ -12,10 +12,10 @@ rechunks to 3D blocks for fusion.
 """
 
 import json
+import multiprocessing as mp
 import os
 import sys
 import time
-import multiprocessing as mp
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 
 import numpy as np

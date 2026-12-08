@@ -31,8 +31,12 @@ ap.add_argument("--channel", type=int, default=1)
 ap.add_argument("--chunk", type=int, default=256)
 ap.add_argument("--reg-channel-index", type=int, default=1)
 args = ap.parse_args()
-import sys; sys.path.insert(0, "/tmp/SPIMprep/workflow")
-from lib.gpu_utils import preload_pip_cuda_libs; preload_pip_cuda_libs()
+import sys
+
+sys.path.insert(0, "/tmp/SPIMprep/workflow")
+from lib.gpu_utils import preload_pip_cuda_libs
+
+preload_pip_cuda_libs()
 
 dask.config.set(scheduler="single-threaded")
 
@@ -48,7 +52,11 @@ for i_tile in md["chunks"]:
     sim = si_utils.get_sim_from_array(
         darr[i_tile, args.channel : args.channel + 1],
         dims=["c", "z", "y", "x"],
-        scale={"z": md["physical_size_z"], "y": md["physical_size_y"], "x": md["physical_size_x"]},
+        scale={
+            "z": md["physical_size_z"],
+            "y": md["physical_size_y"],
+            "x": md["physical_size_x"],
+        },
         translation={
             "z": -md["lookup_tile_offset_z"][key],
             "y": -md["lookup_tile_offset_y"][key],
@@ -58,13 +66,17 @@ for i_tile in md["chunks"]:
         transform_key=io.METADATA_TRANSFORM_KEY,
     )
     si_utils.set_sim_affine(
-        sim, param_utils.affine_to_xaffine(aff[f"tile_{i_tile}"]), transform_key="affine_registered"
+        sim,
+        param_utils.affine_to_xaffine(aff[f"tile_{i_tile}"]),
+        transform_key="affine_registered",
     )
     sims.append(sim)
 
 osp = fusion.calc_fusion_stack_properties(
     sims,
-    params=[si_utils.get_affine_from_sim(s, transform_key="affine_metadata") for s in sims],
+    params=[
+        si_utils.get_affine_from_sim(s, transform_key="affine_metadata") for s in sims
+    ],
     spacing=si_utils.get_spacing_from_sim(sims[0]),
     mode="union",
 )
@@ -76,6 +88,7 @@ nvox = int(np.prod([osp["shape"][d] for d in "zyx"]))
 
 
 import multiprocessing as mp
+
 if args.pool == "threads":
     executor = ThreadPoolExecutor(args.workers)
 elif args.pool == "processes_perbatch":
