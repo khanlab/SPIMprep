@@ -144,13 +144,13 @@ class BlazeTiff:
         import dask.array as da
 
         chunks = (
-            tuple(
-                min(z_chunk, self.nz - z) for z in range(0, self.nz, z_chunk)
-            ),
+            tuple(min(z_chunk, self.nz - z) for z in range(0, self.nz, z_chunk)),
         ) + tuple((s,) for s in self.plane_shape)
 
         def _load(block_info=None):
             (z0, z1), _, _ = block_info[None]["array-location"]
             return self.read(z0, z1)
 
-        return da.map_blocks(_load, chunks=chunks, dtype=self.dtype, meta=np.array((), self.dtype))
+        return da.map_blocks(
+            _load, chunks=chunks, dtype=self.dtype, meta=np.array((), self.dtype)
+        )

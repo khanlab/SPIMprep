@@ -15,7 +15,9 @@ def preload_pip_cuda_libs(cuda_major: str = "12"):
         if not os.path.isdir(nv):
             continue
         for lib in ("cuda_nvrtc", "cuda_runtime", "cufft", "curand", "cublas"):
-            for so in sorted(glob.glob(os.path.join(nv, lib, "lib", f"lib*.so.{cuda_major}*"))):
+            for so in sorted(
+                glob.glob(os.path.join(nv, lib, "lib", f"lib*.so.{cuda_major}*"))
+            ):
                 try:
                     ctypes.CDLL(so, mode=ctypes.RTLD_GLOBAL)
                 except OSError:
