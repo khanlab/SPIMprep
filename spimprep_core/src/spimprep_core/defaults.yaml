@@ -40,6 +40,7 @@ overlap_scoring:
 registration:
   backend: multiview-stitcher
   exclude_background_tiles: true # tiles without sample are not registered (identity)
+  exclude_background_min_tiles: 8 # only with at least this many tiles
   quality_threshold: 0.6
   n_parallel_pairwise_regs: 64
   registration_binning: {z: 4, y: 4, x: 4}
