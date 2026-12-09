@@ -1,0 +1,76 @@
+# Default configuration for the standalone SPIMprep pipeline.
+# Precedence (lowest to highest): these defaults < WORK/config.yaml (saved by
+# `spimprep import`) < --config FILE < command-line flags (incl. --set key=value).
+
+# parallel workers (processes) for import, flatfield, scoring, gains and fusion;
+# auto = number of CPU cores
+workers: auto
+# process start method: auto (fork on Linux, spawn on macOS/Windows), fork, spawn
+start_method: auto
+
+import:
+  format: blaze
+  channels: [] # stain names in channel order (C00, C01, ...); default: the channel ids
+  subset_tiles_x: [] # optional tile indices (first index in the filename) to import
+  subset_tiles_y: [] # optional tile indices (second index in the filename)
+  # raw Blaze images sit at the top of uint16; halve them so flatfield correction
+  # does not wrap
+  intensity_rescaling: 0.5
+  z_slab: 32 # z-planes per read
+
+flatfield:
+  enabled: true
+  max_n_images: 5000 # planes sampled (over all tiles) per channel for the fit
+  device: auto # BaSiC (pytorch) device: auto, cuda, mps or cpu
+  downsample: 4 # block-average sampled planes before fitting
+  out_chunks: [256, 256, 256] # zyx chunks of the corrected tiles (fusion input)
+  fitting_opts:
+    get_darkfield: false
+    working_size: tile # tile: the sampled planes' own shape; or an int / [y, x]
+
+# channel used for registration: auto (scored on tile overlaps), a stain name or
+# a channel index
+registration_channel: auto
+overlap_scoring:
+  n_z: 6
+  downsample: 4
+  max_shift_px: 32
+  min_tissue_fraction: 0.2
+
+registration:
+  backend: multiview-stitcher
+  exclude_background_tiles: true # tiles without sample are not registered (identity)
+  quality_threshold: 0.6
+  n_parallel_pairwise_regs: 64
+  registration_binning: {z: 4, y: 4, x: 4}
+
+# per-tile intensity gains from registered overlaps, applied during fusion
+intensity_normalization:
+  enabled: true
+  mode: tile # tile or tile_z
+  z_bin: 256
+  z_step: 8
+  downsample: 4
+  max_abs_log_gain: 0.7
+  ridge: 0.05
+  mask: union # union or selected
+
+fusion:
+  backend: auto # auto (cupy if a GPU is usable), cupy or numpy
+  n_workers: auto # auto: 32 on GPU, one per worker otherwise
+  output_chunksize: {z: 256, y: 256, x: 256}
+  dispatch: initializer # initializer (fuse function sent once per worker) or per_task
+
+ome_zarr:
+  ngff_version: "0.4"
+  xyz_orientation: RPI
+  omero:
+    default_color: FFFFFF
+    color_mapping:
+      autof: FFFFFF
+      AutoF: FFFFFF
+      abeta: 00FF00
+      Abeta: 00FF00
+      PI: FFFFFF
+      AlphaSynuclein: 00FF00
+    window: {min: 0, max: 65535, start: 0, end: 65535}
