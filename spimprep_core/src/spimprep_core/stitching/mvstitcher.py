@@ -169,6 +169,7 @@ class MultiviewStitcherBackend(StitchBackend):
         output_chunksize = {d: int(chunk[d]) for d in ("z", "y", "x")}
 
         dask.config.set(scheduler="single-threaded")
+        _fusion_pool.quiet_warnings()
         sims = build_sims(tiles, affines)
         osp = fused_stack_properties(sims)
         log.info("fused volume: shape %s, spacing %s um", dict(osp["shape"]), dict(osp["spacing"]))

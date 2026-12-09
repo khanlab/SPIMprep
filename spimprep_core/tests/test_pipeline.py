@@ -1,0 +1,124 @@
+"""End-to-end on a synthetic Blaze acquisition with known ground truth."""
+
+import json
+
+import numpy as np
+import pytest
+import zarr
+
+from spimprep_core import cli, pipeline
+from spimprep_core.layout import TileLayout
+from spimprep_core.steps.register import load_affines
+
+
+def column_profile_cv(tiles: np.ndarray) -> float:
+    """Variation of the mean x-profile over tiles/planes (vignetting -> high)."""
+    prof = tiles.astype(np.float64).mean(axis=tuple(range(tiles.ndim - 1)))
+    return float(prof.std() / prof.mean())
+
+
+def best_ncc(a, b, max_shift=4):
+    from spimprep_core.normalize import best_shift_ncc
+
+    return best_shift_ncc(a.astype(np.float32), b.astype(np.float32), max_shift)
+
+
+@pytest.fixture(scope="module")
+def run_dirs(synthetic, tmp_path_factory):
+    from conftest import small_cfg
+
+    src, truth = synthetic
+    root = tmp_path_factory.mktemp("run")
+    work, out = root / "work", root / "out.ome.zarr"
+    cfg = small_cfg()
+    pipeline.run_all(src, out, cfg, work=work)
+    return work, out, truth
+
+
+def test_outputs_exist(run_dirs):
+    work, out, _ = run_dirs
+    for p in ("layout.json", "config.yaml", "raw.zarr", "flatcorr.zarr", "affines.npz",
+              "tilegains.npz", "qc/channelscores.json", "qc/tilegains.json",
+              "qc/registration.json", "qc/fusionstats.json",
+              "flatfield/channel-00/profiles.npz", "flatfield/channel-01/fit_info.json"):
+        assert (work / p).exists(), p
+
+
+def test_flatfield_reduces_vignetting(run_dirs):
+    work, _, _ = run_dirs
+    raw = zarr.open_array(str(work / "raw.zarr"))[:, 0, ::4]
+    corr = zarr.open_array(str(work / "flatcorr.zarr"))[:, 0, ::4]
+    # tissue-only profile is dominated by vignetting (x edges ~35% darker)
+    assert column_profile_cv(corr) < 0.5 * column_profile_cv(raw)
+
+
+def test_registration_recovers_stage_jitter(run_dirs):
+    work, _, truth = run_dirs
+    layout = TileLayout.load(work)
+    affines = load_affines(work / "affines.npz", layout.n_tiles)
+    registered = layout.origins() + affines[:, :3, 3]  # translation-only
+    true = truth["true_origins"]
+    # compare relative positions (registration fixes the gauge, not the origin)
+    err = (registered - registered[0]) - (true - true[0])
+    stage_err = (truth["stage_origins"] - truth["stage_origins"][0]) - (true - true[0])
+    spacing = truth["spacing"]
+    assert np.abs(stage_err[:, 1:]).max() > 1.5 * spacing[1]  # jitter was there
+    assert np.abs(err[:, 1:]).max() <= 1.0 * spacing[1], err
+
+
+def test_fused_matches_ground_truth(run_dirs):
+    work, out, truth = run_dirs
+    g = zarr.open_group(str(out), mode="r")
+    attrs = g.attrs.asdict()
+    ms = attrs["multiscales"][0]
+    assert len(ms["datasets"]) >= 2  # pyramid
+    assert [c["label"] for c in attrs["omero"]["channels"]] == ["Abeta", "PI"]
+    assert attrs["omero"]["channels"][0]["color"] == "00FF00"
+    assert attrs["xyz_orientation"] == "RPI"
+    fused = g["0"]
+    tr = ms["datasets"][0]["coordinateTransformations"]
+    scale = np.array(tr[0]["scale"][-3:])
+    origin = np.array(tr[1]["translation"][-3:])
+    np.testing.assert_allclose(scale, truth["spacing"])
+    # ground truth volume sits at world origin 0 (tile 0 has no jitter)
+    vol = truth["volume"]
+    off = np.round((np.zeros(3) - origin) / scale).astype(int)
+    z = vol.shape[1] // 2
+    ny, nx = vol.shape[2:]
+    f = np.asarray(fused[0, 0, z + off[0], off[1]:off[1] + ny, off[2]:off[2] + nx])
+    # same footprint up to the registration gauge (a few pixels)
+    ncc, dy, dx = best_ncc(f[8:-8, 8:-8], vol[0, z, 8:-8, 8:-8], max_shift=6)
+    assert ncc > 0.9, (ncc, dy, dx)
+
+
+def test_qc_contents(run_dirs):
+    work, _, _ = run_dirs
+    scores = json.loads((work / "qc/channelscores.json").read_text())
+    assert scores["selected_name"] in ("Abeta", "PI")
+    gains = json.loads((work / "qc/tilegains.json").read_text())
+    for ch in gains["channels"].values():
+        lo, hi = ch["gain_range"]
+        assert 0.8 < lo <= hi < 1.25
+    stats = json.loads((work / "qc/fusionstats.json").read_text())
+    assert stats["backend"] == "numpy" and stats["n_blocks"] > 0
+
+
+def test_cli_steps_spawn(synthetic, tmp_path):
+    """Per-step CLI with spawn workers (the macOS/Windows code path)."""
+    src, _ = synthetic
+    work, out = tmp_path / "w", tmp_path / "o.ome.zarr"
+    common = ["-j", "2", "--start-method", "spawn",
+              "--set", "flatfield.max_n_images=60",
+              "--set", "fusion.output_chunksize={z: 32, y: 128, x: 128}",
+              "--set", "flatfield.out_chunks=[32, 128, 128]",
+              "--set", "intensity_normalization.z_bin=32"]
+    assert cli.main(["import", str(src), str(work), "--rescale", "1",
+                     "--tiles-x", "0", "1", "--tiles-y", "0", "1", *common]) == 0
+    assert cli.main(["flatfield", str(work), *common]) == 0
+    assert cli.main(["register", str(work), "--binning", "2", *common]) == 0
+    assert cli.main(["fuse", str(work), str(out), *common]) == 0
+    layout = TileLayout.load(work)
+    assert layout.n_tiles == 4
+    g = zarr.open_group(str(out), mode="r")
+    assert g["0"].shape[1] == 2
+    assert g["0"][0, 0].max() > 0

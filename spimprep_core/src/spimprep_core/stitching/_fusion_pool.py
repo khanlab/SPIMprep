@@ -20,9 +20,19 @@ def disable_cupy_clear():
     mvs_weights.clear_cupy_memory = _clear_memory_cpu
 
 
+def quiet_warnings():
+    """multiview-stitcher's pyramid writes trigger a dask PerformanceWarning per
+    block (rechunking to the zarr chunk grid); harmless, but floods the log."""
+    import warnings
+
+    warnings.filterwarnings("ignore", message=".*will be rechunked along axis.*")
+
+
 def init(func, backend="numpy"):
     global _FUNC
     import dask
+
+    quiet_warnings()
 
     # each block's graph is small: keep it single-threaded inside the worker,
     # parallelism comes from the pool

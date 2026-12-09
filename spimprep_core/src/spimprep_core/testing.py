@@ -67,23 +67,20 @@ def write_blaze_dataset(out_dir, tiles: dict, stage_xy: dict, spacing_zyx, prefi
 
 
 def synthetic_volume(shape_zyx, n_channels=2, seed=0) -> np.ndarray:
-    """Blob-and-fibre 'tissue' (c, z, y, x), uint16, inside an ellipsoid."""
+    """Textured 'tissue' with bright spots (c, z, y, x), uint16, filling the
+    volume (BaSiC needs varied content at every pixel of the tile to separate
+    the flatfield from the image)."""
     from scipy import ndimage as ndi
 
     rng = np.random.default_rng(seed)
-    nz, ny, nx = shape_zyx
-    zz, yy, xx = np.meshgrid(
-        np.linspace(-1, 1, nz), np.linspace(-1, 1, ny), np.linspace(-1, 1, nx), indexing="ij"
-    )
-    tissue = ((yy / 0.95) ** 2 + (xx / 0.95) ** 2 + (zz / 1.4) ** 2) < 1.0
     out = []
     for c in range(n_channels):
         noise = rng.random(shape_zyx, dtype=np.float32)
         spots = ndi.gaussian_filter((noise > 0.995).astype(np.float32), 1.5) * 60
-        texture = ndi.gaussian_filter(rng.random(shape_zyx, dtype=np.float32), 3)
+        texture = ndi.gaussian_filter(rng.random(shape_zyx, dtype=np.float32), 1.5)
         texture = (texture - texture.min()) / (np.ptp(texture) + 1e-6)
-        vol = tissue * (600 + 900 * texture + 4000 * spots * (1 + c))
-        vol += 100 + 20 * rng.standard_normal(shape_zyx)
+        vol = 600 + 900 * texture + 4000 * spots * (1 + c)
+        vol += 20 * rng.standard_normal(shape_zyx)
         out.append(np.clip(vol, 0, 65535).astype(np.uint16))
     return np.stack(out)
 
@@ -100,11 +97,11 @@ def vignetting(ny, nx, strength=0.35) -> np.ndarray:
 def make_synthetic_blaze(
     out_dir,
     grid=(2, 3),
-    tile_shape=(40, 160, 96),
+    tile_shape=(40, 192, 160),
     overlap=0.2,
     spacing_zyx=(2.0, 1.0, 1.0),
     n_channels=2,
-    jitter_um=4.0,
+    jitter_um=2.5,
     flat_strength=0.35,
     seed=0,
     prefix="synth",
@@ -114,6 +111,10 @@ def make_synthetic_blaze(
     The first tile index (tx) steps along world y, the second (ty) along world x,
     as on the Blaze. Stage positions are the true positions plus jitter (um).
     Returns ground truth: volume, true and stage tile origins (zyx um), flatfield.
+
+    Keep jitter small relative to the tile step: multiview-stitcher's
+    "keep_axis_aligned" pruning drops neighbour pairs whose centres are more
+    than ~0.05 rad off a tile axis.
     """
     rng = np.random.default_rng(seed)
     nz, ny, nx = tile_shape
