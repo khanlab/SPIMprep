@@ -66,7 +66,7 @@ Useful options (see `spimprep <command> --help`):
 
 | option | meaning |
 |---|---|
-| `-j N` | worker processes (default: all cores) |
+| `-j N` | worker processes (default: all cores this process may use, e.g. a slurm allocation) |
 | `--tiles-x I ..`, `--tiles-y J ..` | import only these tiles (indices as in the filenames) |
 | `--rescale F` | intensity scaling on import (default 0.5) |
 | `--no-flatfield` (run) | skip flatfield correction |

@@ -68,8 +68,17 @@ def save(cfg: dict, work: str | os.PathLike) -> None:
     (Path(work) / WORK_CONFIG).write_text(yaml.safe_dump(cfg, sort_keys=False))
 
 
+def available_cpus() -> int:
+    """CPUs this process may use (respects affinity, e.g. a slurm allocation)."""
+    if hasattr(os, "process_cpu_count"):  # Python 3.13+
+        return os.process_cpu_count() or 1
+    if hasattr(os, "sched_getaffinity"):  # Linux
+        return len(os.sched_getaffinity(0)) or 1
+    return os.cpu_count() or 1
+
+
 def n_workers(cfg: dict) -> int:
     w = cfg.get("workers", "auto")
     if w in (None, "auto", 0):
-        return os.cpu_count() or 1
+        return available_cpus()
     return int(w)
