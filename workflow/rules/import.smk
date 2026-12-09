@@ -97,7 +97,8 @@ rule blaze_to_metadata:
                 sample="{sample}",
                 acq="{acq,[a-zA-Z0-9]*blaze[a-zA-Z0-9]*}",
                 suffix="SPIM.json",
-            )
+            ),
+            group_jobs=True,
         ),
     threads: 1
     resources:
@@ -154,6 +155,8 @@ rule copy_blaze_metadata:
             acq="{acq}",
             suffix="log.txt",
         ),
+    group:
+        "preproc"
     shell:
         "cp {input} {output} &> {log}"
 
@@ -248,9 +251,9 @@ rule tif_to_zarr_gcs:
             acq="{acq}",
             suffix="log.txt",
         ),
-    threads: int(config["total_mem_mb"] / 8000)  # this is memory-limited -- seems to need ~8000mb for each thread, so threads=total_mem_mb / 8000 
+    threads: 62  # memory-limited, ~8000 MB per thread (not benchmarked)
     resources:
-        mem_mb=config["total_mem_mb"],
+        mem_mb=500000,
         runtime=360,
     group:
         "preproc"
@@ -307,7 +310,7 @@ rule bioformats_to_zarr:
         ),
     threads: 16
     resources:
-        mem_mb=config["total_mem_mb"],  # TODO update this, along with threads.. 
+        mem_mb=500000,  # not benchmarked
         runtime=360,
         disk_mb=1000000,  #1TB
     group:
@@ -364,7 +367,7 @@ rule concat_tiles:
         ),
     threads: 32
     resources:
-        mem_mb=config["total_mem_mb"],
+        mem_mb=500000,  # not benchmarked
         runtime=240,
         disk_mb=1000000,  #1TB
     group:
@@ -373,3 +376,69 @@ rule concat_tiles:
         None
     script:
         "../scripts/concat_tiles.py"
+
+
+rule blaze_tif_to_zarr:
+    """ fast parallel import of Blaze OME-TIFF z-stacks (one file per tile
+    and channel) into a (tiles,channels,z,y,x) zarr, using direct slab reads
+    (see workflow/lib/blaze_tif.py). Alternative to bioformats_to_zarr +
+    concat_tiles; selected with import_blaze.use_fast_reader"""
+    input:
+        metadata_json=rules.copy_blaze_metadata.output.metadata_json,
+    params:
+        ome_dir=get_input_sample,
+        intensity_rescaling=config["import_blaze"]["intensity_rescaling"],
+        z_slab=config["import_blaze"].get("z_slab", 32),
+    output:
+        zarr=temp(
+            directory(
+                bids(
+                    root=work,
+                    subject="{subject}",
+                    datatype="micr",
+                    sample="{sample}",
+                    acq="{acq}",
+                    desc="raw",
+                    suffix="SPIM.zarr",
+                )
+            ),
+            group_jobs=True,
+        ),
+    benchmark:
+        bids(
+            root="benchmarks",
+            datatype="blaze_tif_to_zarr",
+            subject="{subject}",
+            sample="{sample}",
+            acq="{acq}",
+            suffix="benchmark.tsv",
+        )
+    log:
+        bids(
+            root="logs",
+            datatype="blaze_tif_to_zarr",
+            subject="{subject}",
+            sample="{sample}",
+            acq="{acq}",
+            suffix="log.txt",
+        ),
+    threads: config["import_blaze"].get("threads", 64)  # I/O bound; many concurrent NFS streams
+    resources:
+        mem_mb=32000,  # measured 11-16 GB PSS, 7-14 busy cores
+        runtime=240,
+        disk_mb=1000000,
+    group:
+        "preproc"
+    container:
+        None
+    script:
+        "../scripts/blaze_tif_to_zarr.py"
+
+
+if config["import_blaze"].get("use_fast_reader", True):
+
+    ruleorder: blaze_tif_to_zarr > concat_tiles
+
+else:
+
+    ruleorder: concat_tiles > blaze_tif_to_zarr

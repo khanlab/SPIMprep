@@ -27,9 +27,9 @@ rule zarr_to_ome_zarr:
         storage_provider_settings=workflow.storage_provider_settings,
     output:
         **get_output_ome_zarr("blaze"),
-    threads: config["total_cores"]
+    threads: 32  # not benchmarked
     resources:
-        mem_mb=config["total_mem_mb"],
+        mem_mb=500000,  # not benchmarked
         runtime=480,
     log:
         bids(
@@ -68,10 +68,10 @@ rule tif_stacks_to_ome_zarr:
         storage_provider_settings=workflow.storage_provider_settings,
     output:
         **get_output_ome_zarr("prestitched"),
-    threads: config["total_cores"]
+    threads: 32  # not benchmarked
     resources:
         runtime=720,
-        mem_mb=config["total_mem_mb"],
+        mem_mb=500000,  # not benchmarked
     log:
         bids(
             root="logs",
@@ -127,9 +127,9 @@ rule ome_zarr_to_nii:
             stain="{stain}",
             suffix="log.txt",
         ),
-    threads: config["total_cores"]
+    threads: 4
     resources:
-        mem_mb=16000,
+        mem_mb=8000,
         runtime=120,
     group:
         "preproc"

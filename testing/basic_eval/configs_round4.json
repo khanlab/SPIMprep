@@ -1,0 +1,72 @@
+[
+ {
+  "name": "single",
+  "n_images": 5000,
+  "downsample": 4,
+  "basic": {
+   "get_darkfield": true,
+   "working_size": [
+    640,
+    109
+   ],
+   "max_iterations": 6000
+  }
+ },
+ {
+  "name": "by_row",
+  "n_images": 5000,
+  "downsample": 4,
+  "basic": {
+   "get_darkfield": true,
+   "working_size": [
+    640,
+    109
+   ],
+   "max_iterations": 6000
+  },
+  "group_by": "row"
+ },
+ {
+  "name": "by_row_tissue",
+  "n_images": 5000,
+  "downsample": 4,
+  "basic": {
+   "get_darkfield": true,
+   "working_size": [
+    640,
+    109
+   ],
+   "max_iterations": 6000
+  },
+  "group_by": "row",
+  "tissue_weight": true
+ },
+ {
+  "name": "by_colblock5",
+  "n_images": 5000,
+  "downsample": 4,
+  "basic": {
+   "get_darkfield": true,
+   "working_size": [
+    640,
+    109
+   ],
+   "max_iterations": 6000
+  },
+  "group_by": "colblock:5"
+ },
+ {
+  "name": "by_col",
+  "n_images": 5000,
+  "downsample": 4,
+  "basic": {
+   "get_darkfield": true,
+   "working_size": [
+    640,
+    109
+   ],
+   "max_iterations": 6000
+  },
+  "group_by": "col"
+ }
+]

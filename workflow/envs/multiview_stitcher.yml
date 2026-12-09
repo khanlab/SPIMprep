@@ -1,11 +1,10 @@
 name: multiview_stitcher
 channels:
-  - defaults
+  - conda-forge
 dependencies:
   - pip
   - python=3.12
   - pip:
-    - -e git+https://github.com/akhanf/multiview-stitcher.git@main#egg=multiview_stitcher
-
-
-
+    - multiview-stitcher[gpu-cuda12]==0.1.64
+    - cupy-cuda12x[ctk]
+    - zarr>=3

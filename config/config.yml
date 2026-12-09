@@ -8,15 +8,27 @@ remote_creds: '~/.config/gcloud/application_default_credentials.json' #this is n
 
 use_zipstore: False #if True, produce SPIM.ome.zarr.zip instead of SPIM.ome.zarr
 
-#total resources available, used to set rule resources
-total_cores: 32 
-total_mem_mb: 500000 
+# node-local disk (GB) requested from slurm for each subject's preproc group job when
+# `work` is node-local (raw + flatfield-corrected zarrs, fused OME-Zarr, staged .ims);
+# empty to not request any
+work_disk_gb: 2500
+
+# GPU use: auto (GPU if the environment has cupy, i.e. the `gpu` pixi env; CPU
+# otherwise, e.g. the `default` env), true or false. Sets the BaSiC device and the
+# fusion backend/workers when those are `auto`, and the GPU requests of those rules.
+gpu: auto
+
 
 #import wildcards:  tilex, tiley, channel, zslice (and prefix - unused)
 import_blaze:
   raw_tif_pattern: "{prefix}_Blaze[{tilex} x {tiley}]_C{channel}_xyz-Table Z{zslice}.ome.tif"
   raw_tif_pattern_zstack:  "{prefix}_Blaze[{tilex} x {tiley}]_C{channel}.ome.tif"
   raw_tif_pattern_notile:  "{prefix}_Blaze_C{channel}_xyz-Table Z{zslice}.ome.tif"
+  use_fast_reader: True # direct parallel slab reads of z-stack tifs (blaze_tif_to_zarr), instead of bioformats2raw
+  z_slab: 32 # number of z-planes per read with the fast reader
+  threads: 64 # threads for fast reader (I/O bound)
+  subset_tiles_x: # optional list of tile indices (first index in filename) to import, e.g. for testing
+  subset_tiles_y: # optional list of tile indices (second index in filename)
   intensity_rescaling: 0.5 #raw images seem to be at the upper end of uint16 (over-saturated) -- causes wrapping issues when adjusting with flatfield correction etc. this rescales the raw data as it imports it..
 
 import_prestitched:
@@ -29,19 +41,70 @@ import_prestitched:
 basic_flatfield_corr:
   enabled: True
   max_n_images: 5000
+  device: auto # BaSiCPy>=2 (pytorch) device: auto (cuda if available), cuda or cpu
+  downsample: 4 # block-average sampled planes by this factor before fitting
+  out_chunks: [256, 256, 256] # zyx chunks of flatfield-corrected zarr (used as input for fusion)
+  # BaSiCPy options, chosen with testing/basic_eval on two brains (AS296F1, AS70F5;
+  # registered tile-overlap mismatch on held-out planes). After per-tile gain
+  # equalisation all settings give about the same seam mismatch; the darkfield
+  # helped one brain before equalisation and roughly doubled the mismatch on the
+  # other (AS70F5 CD31 1.8% raw -> 3.6%), so it is off.
   fitting_opts:
-    get_darkfield: True
-    smoothness_flatfield: 1.0
-    smoothness_darkfield: 1.0
-    sparse_cost_darkfield: 0.01
+    get_darkfield: False # if True: max_iterations is raised above the number of images (BaSiCPy #175), falls back to no darkfield if the fit is non-finite
+    working_size: tile # tile: the sampled planes' own shape (full aspect, e.g. 640 x 109); or an int / [y, x]
+    # smoothness_flatfield: unset = BaSiC's automatic value
+
+# per-sample stitching QC report: {root}/qc/sub-*_sample-*_acq-*_stitchingqc.html
+stitching_qc:
+  enabled: True
+  # full-resolution crops of the fused volume around tile-pair overlaps (max
+  # projection over z_slab planes): per orientation n/2 seams spread from the
+  # median to the largest mismatch after gains, among overlaps >= min_tissue tissue
+  seams:
+    n: 8
+    length_px: 1024 # along the seam
+    margin_px: 200 # beyond the overlap, each side
+    z_slab: 32
+    min_tissue: 0.5
+    pairs: [] # extra tile pairs to show, e.g. [[7, 8], [8, 27]]
+    # also fuse each crop from the tiles at stage positions (no registration),
+    # shown next to the fused output
+    unregistered: True
+
+# channel used for registration: auto (the channel with the most robust tile
+# overlaps: tissue coverage x cross-correlation, see qc/.../channelscores.json), or a
+# stain name / channel index to override
+registration_channel: auto
+overlap_scoring:
+  n_z: 6 # z positions sampled per overlap
+  downsample: 4 # y/x downsampling of the overlap regions
+  max_shift_px: 32 # shift search for the cross-correlation (stage positions are approximate)
+  min_tissue_fraction: 0.2 # overlaps with less tissue (in both tiles) are not scored
+
+# per-tile intensity equalisation between registration and fusion: log gains per tile
+# (and channel) from all registered tile overlaps by least squares, applied to the
+# tiles during fusion (testing/basic_eval: seam mismatch is mostly per-tile gain)
+intensity_normalization:
+  enabled: True
+  mode: tile # tile (one gain per tile and channel) or tile_z (also per z chunk, smoothed along z)
+  z_bin: 256 # planes per z bin (rounded up to a multiple of the zarr z chunk)
+  z_step: 8 # planes sampled per z bin
+  downsample: 4 # y/x downsampling of the overlap regions
+  max_abs_log_gain: 0.7 # clamp gains to [1/2, 2]
+  ridge: 0.05 # pull of each gain towards 1 (relative to a median overlap), so tiles with few overlaps are not over-corrected
+  mask: union # tissue pixels for the overlap ratios: union (tissue in any channel) or selected (the registration channel)
 
 multiview_stitcher:
   registration:
     registration_binning:
-      z: 2
-      y: 2
-      x: 2
+      z: 4
+      y: 4
+      x: 4
+  n_parallel_pairwise_regs: 64 # pairwise regs run concurrently (38 pairs for 24 tiles: 8 -> 35 min, all -> 12 min at binning 2, 70 s at binning 4)
   fusion:
+    backend: auto # auto (from `gpu`), cupy (GPU) or numpy (CPU)
+    n_workers: auto # output blocks fused concurrently; auto: 32 on GPU (~0.5GB GPU mem each; 64 OOMs on 46GB L40S), one per core on CPU
+    pool: processes # processes or threads (threads do not scale: zarr-python 3 I/O is serialised per process)
     output_chunksize: 
       t: 1
       c: 1

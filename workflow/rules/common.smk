@@ -1,3 +1,4 @@
+from snakemake.io import strip_wildcard_constraints
 import tarfile
 from snakebids import bids as _bids
 from upath import UPath as Path
@@ -82,6 +83,133 @@ def get_extension_ome_zarr():
             return "ome.zarr"
 
 
+def get_fusion_input_desc():
+    return "flatcorr" if config["basic_flatfield_corr"]["enabled"] else "raw"
+
+
+def get_tile_gains_input(wildcards):
+    """tile gains for fusion (empty if intensity normalisation is disabled)"""
+    if not config.get("intensity_normalization", {}).get("enabled", False):
+        return {}
+    return {
+        "gains": bids(
+            root=work,
+            subject="{subject}",
+            datatype="micr",
+            sample="{sample}",
+            acq="{acq}",
+            desc="mvstitched{desc}".format(desc=get_fusion_input_desc()),
+            suffix="tilegains.npz",
+        ).format(**wildcards)
+    }
+
+
+# GPU / CPU mode
+def use_gpu():
+    """config gpu: auto (GPU if cupy is installed in this environment, i.e.
+    the gpu pixi env), true or false."""
+    import importlib.util
+
+    mode = config.get("gpu", "auto")
+    if str(mode).lower() == "auto":
+        return importlib.util.find_spec("cupy") is not None
+    return bool(mode)
+
+
+def get_basic_device():
+    device = config["basic_flatfield_corr"].get("device", "auto")
+    if device == "auto":
+        return "cuda" if use_gpu() else "cpu"
+    return device
+
+
+def get_fusion_backend():
+    backend = config["multiview_stitcher"]["fusion"].get("backend", "auto")
+    if backend == "auto":
+        return "cupy" if use_gpu() else "numpy"
+    return backend
+
+
+def get_fusion_n_workers(wildcards, threads):
+    n = config["multiview_stitcher"]["fusion"].get("n_workers", "auto")
+    if n == "auto":
+        # GPU: limited by GPU memory (~0.5 GB per block worker on a 46 GB L40S);
+        # CPU: one worker per core
+        return 32 if get_fusion_backend() == "cupy" else threads
+    return int(n)
+
+
+# Per-rule cores/memory by mode, from whole-brain benchmarks (AS296F1, 80 tiles,
+# 3 x 2501 x 10000 x 7160): mean busy cores / peak PSS per step, plus headroom.
+def by_basic_device(gpu_value, cpu_value):
+    return gpu_value if get_basic_device() != "cpu" else cpu_value
+
+
+def by_fusion_backend(gpu_value, cpu_value):
+    return gpu_value if get_fusion_backend() == "cupy" else cpu_value
+
+
+def get_fusion_mem_mb(wildcards, threads):
+    """GPU (32 workers): 17 GB PSS measured. CPU: 162 GB PSS with 128 workers."""
+    if get_fusion_backend() == "cupy":
+        return 64000
+    return 32000 + 1500 * get_fusion_n_workers(wildcards, threads)
+
+
+def get_stitching_qc_inputs(wildcards):
+    """per-step QC outputs and intermediates read by the stitching QC report"""
+    desc = get_fusion_input_desc()
+    inputs = {
+        "metadata_json": rules.copy_blaze_metadata.output.metadata_json,
+        "channel_json": rules.score_overlap_channels.output.json,
+        "affines": rules.mvstitcher_registration.output.affines,
+    }
+    if not is_remote(config["root"]):
+        # fused OME-Zarr for the overview images (skipped for remote outputs)
+        inputs["fused"] = rules.mvstitcher_fusion.output.zarr
+        if stitching_qc_opts().get("seams", {}).get("unregistered", True):
+            # tiles (and gains) to fuse the seam crops without registration
+            inputs["tiles_zarr"] = rules.mvstitcher_fusion.input.zarr
+            inputs.update(get_tile_gains_input(wildcards))
+    if config["basic_flatfield_corr"]["enabled"]:
+        inputs["model_dirs"] = expand(
+            rules.fit_basic_flatfield_corr.output.model_dir,
+            stain=get_stains(wildcards),
+            allow_missing=True,
+        )
+    if config.get("intensity_normalization", {}).get("enabled", False):
+        inputs["gains_qc"] = rules.estimate_tile_gains.output.qc
+    fill = lambda f: strip_wildcard_constraints(str(f)).format(desc=desc, **wildcards)
+    return {
+        k: [fill(f) for f in v] if isinstance(v, list) else fill(v)
+        for k, v in inputs.items()
+    }
+
+
+def stitching_qc_opts():
+    opts = config.get("stitching_qc", True)
+    return opts if isinstance(opts, dict) else {"enabled": bool(opts)}
+
+
+def get_stitching_qc_targets(i):
+    """stitching QC report for a sample (stitched by SPIMprep: blaze only)"""
+    if "blaze" not in samples.loc[i, "acq"] or not stitching_qc_opts().get(
+        "enabled", True
+    ):
+        return []
+    return [
+        remote_file(
+            Path(root)
+            / "qc"
+            / "sub-{subject}_sample-{sample}_acq-{acq}_stitchingqc.html".format(
+                subject=samples.loc[i, "subject"],
+                sample=samples.loc[i, "sample"],
+                acq=samples.loc[i, "acq"],
+            )
+        )
+    ]
+
+
 # targets
 def get_all_targets():
     targets = []
@@ -121,6 +249,7 @@ def get_all_targets():
                 ),
             )
         )
+        targets.extend(get_stitching_qc_targets(i))
     return targets
 
 

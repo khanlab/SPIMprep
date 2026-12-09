@@ -1,150 +1,224 @@
+"""Fuse registered tiles with multiview-stitcher, chunk-by-chunk, directly into
+an OME-Zarr (with pyramid).
+
+Fusion runs on the GPU with fusion_opts.backend='cupy' (multiview-stitcher
+>= 0.1.64 with the gpu-cuda12 extra), or on the CPU with 'numpy'. Output blocks
+are processed in batches by a pool of workers (processes by default; each block
+reads its input region, resamples, blends and writes its own zarr chunk(s)).
+"""
+
 import json
+import multiprocessing as mp
 import os
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 
-import dask.array as da
-import matplotlib
-import matplotlib.pyplot as plt
-import numpy as np
-import zarr
-from dask.diagnostics import ProgressBar
-from multiview_stitcher import (
-    fusion,
-    io,
-    msi_utils,
-    ngff_utils,
-    param_utils,
-    registration,
-)
-from multiview_stitcher import spatial_image_utils as si_utils
-from multiview_stitcher import (
-    vis_utils,
-)
-
-matplotlib.use("agg")
 import dask
+import dask.array as da
+import numpy as np
+from multiview_stitcher import fusion
 
-dask.config.set(scheduler="threads", num_workers=min(32, snakemake.threads))
+fusion_opts = dict(snakemake.params.fusion_opts)
+backend = snakemake.params.get("backend", fusion_opts.get("backend", "numpy"))
+n_workers = int(snakemake.params.get("n_workers", snakemake.threads))
+pool_type = fusion_opts.get("pool", "processes")
+# fork on Linux (workers inherit fuse_chunk without pickling); spawn elsewhere
+start_method = fusion_opts.get(
+    "start_method", "fork" if sys.platform.startswith("linux") else "spawn"
+)
+chunk = fusion_opts.get("output_chunksize", {"z": 256, "y": 256, "x": 256})
+output_chunksize = {d: int(chunk[d]) for d in ("z", "y", "x")}
 
+if backend == "cupy":
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+    from lib.gpu_utils import preload_pip_cuda_libs
 
-in_zarr = snakemake.input.zarr
+    preload_pip_cuda_libs()
+    # check for a usable GPU in a subprocess: initialising CUDA in this process
+    # would break the forked fusion workers (CUDA does not survive fork)
+    check = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import cupy; assert cupy.cuda.runtime.getDeviceCount() > 0",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if check.returncode != 0:
+        err = (check.stderr.strip().splitlines() or ["unknown error"])[-1]
+        print(
+            f"cupy/GPU not usable ({err}), falling back to numpy backend "
+            f"with {snakemake.threads} workers"
+        )
+        backend = "numpy"
+        n_workers = snakemake.threads
 
-darr = da.from_zarr(in_zarr)
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+from lib import fusion_inputs  # noqa: E402
 
-(n_tiles, n_chans, n_z, n_x, n_y) = darr.shape
+if backend != "cupy":
+    fusion_inputs.disable_cupy_clear()
 
-# read metadata json
+# inner dask graphs (per output block) are small; keep them single-threaded
+# inside each worker so parallelism comes from the block pool
+dask.config.set(scheduler="single-threaded")
+
+darr = da.from_zarr(snakemake.input.zarr)
+n_tiles, n_chans, n_z, n_y, n_x = darr.shape
+
 with open(snakemake.input.metadata_json) as fp:
     metadata = json.load(fp)
 
-
-msims = []
-zarr_paths = []
-
-
-reg_channel = metadata["channels"][snakemake.params.reg_channel_index]
-
-for i_tile in metadata["chunks"]:
-
-    key = f"tile-{i_tile}_chan-{reg_channel}_z-0000"
-
-    # read tile image
-    im_data = da.squeeze(darr[i_tile, :, :, :, :])
-
-    print(f"shape: {im_data.shape}, chunksize: {im_data.chunksize}")
-    sim = si_utils.get_sim_from_array(
-        im_data,
-        dims=["c", "z", "y", "x"],
-        scale={
-            "z": metadata["physical_size_z"],
-            "y": metadata["physical_size_y"],
-            "x": metadata["physical_size_x"],
-        },
-        translation={
-            "z": -metadata["lookup_tile_offset_z"][key],
-            "y": -metadata["lookup_tile_offset_y"][key],
-            "x": metadata["lookup_tile_offset_x"][key],
-        },
-        c_coords=snakemake.params.channels,
-        transform_key=io.METADATA_TRANSFORM_KEY,
-    )
-
-    print(
-        {
-            "z": -metadata["lookup_tile_offset_z"][key],
-            "y": -metadata["lookup_tile_offset_y"][key],
-            "x": metadata["lookup_tile_offset_x"][key],
-        }
-    )
-    # for next steps, we read things back as msim
-    msim = msi_utils.get_msim_from_sim(sim)
-    msims.append(msim)
-
-
-# Load affines from disk
 affines_npz = np.load(snakemake.input.affines)
-# Example: affines_npz['tile_0'], affines_npz['tile_1'], ...
 
-# Restore affines into msims
-for imsim, msim in enumerate(msims):
-    affine = affines_npz[f"tile_{imsim}"]
-    # Set the affine back in the msim metadata
-    affine_xr = param_utils.affine_to_xaffine(affine)
-    msi_utils.set_affine_transform(msim, affine_xr, transform_key="affine_registered")
-    #    print(msim)
-    affine_from_metadata = msi_utils.get_transform_from_msim(
-        msim, transform_key="affine_metadata"
-    )
-    #    print('affine from metadata')
-    #    print(affine_from_metadata)
-    print("affine from registration")
-    print(affine)
+# per-tile intensity gains (estimate_tile_gains), applied lazily per chunk:
+# tile <- tile * exp(-log_gain[tile, channel, z])
+tile_scale, gains_info = fusion_inputs.tile_gain_scaler(
+    snakemake.input.get("gains"), n_z
+)
+if gains_info:
+    print(f"applying {gains_info}", flush=True)
 
-
-# output_spacing=si_utils.get_spacing_from_sim(msi_utils.get_sim_from_msim(msims[0]))
-
-# output_spacing = {'z': 16.0, 'y': 16, 'x': 16}
-
-# get spatial images
-sims = [msi_utils.get_sim_from_msim(msim) for msim in msims]
-
-
-# use affine_metadata (ie affines without registration) to get overall bounding box
-params = [
-    si_utils.get_affine_from_sim(sim, transform_key="affine_metadata") for sim in sims
-]
-
-
-output_spacing = si_utils.get_spacing_from_sim(sims[0])
-output_stack_mode = "union"
-
-output_stack_properties = fusion.calc_fusion_stack_properties(
-    sims,
-    params=params,
-    spacing=output_spacing,
-    mode=output_stack_mode,
+sims = fusion_inputs.build_sims(
+    darr, metadata, affines_npz, snakemake.params.channels, tile_scale
 )
 
+# use affine_metadata (ie affines without registration) to get overall bounding box
+output_stack_properties = fusion_inputs.fused_stack_properties(sims)
+print("output_stack_properties", output_stack_properties)
 
-print("output_stack_properties")
-print(output_stack_properties)
+from lib import fusion_pool  # noqa: E402
 
-# Now run fusion
+# dispatch: "initializer" (default) gives fuse_chunk to each worker once and then
+# sends only block ids; "per_task" pickles fuse_chunk (all tile images) for every
+# block, which was the bottleneck (see lib/fusion_pool.py). Kept for benchmarks.
+dispatch = fusion_opts.get("dispatch", "initializer")
+
+# one persistent pool for all batches, created at the first batch (when
+# fuse_chunk is known)
+executor = None
+
+
+batch_times = []
+
+
+def start_pool(func):
+    global executor
+    if pool_type == "threads":
+        fusion_pool.init(func)
+        executor = ThreadPoolExecutor(n_workers)
+    elif dispatch == "initializer":
+        executor = ProcessPoolExecutor(
+            n_workers,
+            mp_context=mp.get_context(start_method),
+            initializer=fusion_pool.init,
+            initargs=(func,),
+        )
+    else:
+        executor = ProcessPoolExecutor(
+            n_workers, mp_context=mp.get_context(start_method)
+        )
+    # start all workers now, before the GPU sampling thread exists
+    list(executor.map(fusion_pool.noop, range(n_workers)))
+    if backend == "cupy" and shutil.which("nvidia-smi"):
+        threading.Thread(target=sample_gpu, daemon=True).start()
+
+
+def batch_func(func, block_ids):
+    tb = time.time()
+    if executor is None:
+        start_pool(func)
+        batch_func.func = func
+    if dispatch == "per_task" or func is not batch_func.func:
+        list(executor.map(func, block_ids))
+    else:
+        list(executor.map(fusion_pool.run, block_ids))
+    batch_times.append((len(block_ids), time.time() - tb))
+
+
+# sample GPU utilisation/memory every 10 s (nvidia-smi) while fusing
+gpu_samples = []
+stop_sampling = threading.Event()
+
+
+def sample_gpu():
+    cmd = [
+        "nvidia-smi",
+        "--query-gpu=utilization.gpu,memory.used",
+        "--format=csv,noheader,nounits",
+    ]
+    dev = os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",")[0]
+    if dev:
+        cmd += ["-i", dev]
+    while not stop_sampling.wait(float(os.environ.get("FUSION_GPU_SAMPLE_S", 10))):
+        try:
+            out = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+            util, mem = (
+                float(v) for v in out.stdout.strip().splitlines()[0].split(",")
+            )
+            gpu_samples.append((time.time() - t0, util, mem))
+        except Exception:
+            pass
+
+
+t0 = time.time()
 fused = fusion.fuse(
     sims,
     transform_key="affine_registered",
     output_stack_properties=output_stack_properties,
-    output_chunksize=256,
+    output_chunksize=output_chunksize,
+    backend=backend,
+    output_zarr_url=snakemake.output.zarr,
+    zarr_options={"ome_zarr": True, "ngff_version": "0.4"},
+    batch_options={"batch_func": batch_func, "n_batch": n_workers * 8},
 )
+if executor is not None:
+    executor.shutdown()
+stop_sampling.set()
+elapsed = time.time() - t0
+print(f"fusion ({backend}, {n_workers} {pool_type}) took {elapsed:.1f}s")
 
-print(fused)
-print(type(fused))
-print(fused.shape)
-
-print("shape of array to save")
-print(fused.data[0].shape)
-
-
-with ProgressBar():
-    fused = ngff_utils.write_sim_to_ome_zarr(
-        fused, snakemake.output.zarr, overwrite=True
-    )
+# summary for CPU/GPU comparisons
+shape = output_stack_properties["shape"]
+n_vox = int(n_chans * np.prod([int(shape[d]) for d in ("z", "y", "x")]))
+bt = np.array([t for _, t in batch_times]) if batch_times else np.array([np.nan])
+stats = {
+    "host": socket.gethostname(),
+    "backend": backend,
+    "n_workers": n_workers,
+    "pool": pool_type,
+    "dispatch": dispatch,
+    "threads": snakemake.threads,
+    "n_tiles": len(sims),
+    "output_shape_czyx": [n_chans] + [int(shape[d]) for d in ("z", "y", "x")],
+    "output_chunksize_zyx": [output_chunksize[d] for d in ("z", "y", "x")],
+    "n_blocks": int(sum(n for n, _ in batch_times)),
+    "n_batches": len(batch_times),
+    "seconds": round(elapsed, 1),
+    "mvox_per_s": round(n_vox / elapsed / 1e6, 2),
+    "batch_seconds": {
+        "median": float(np.median(bt)),
+        "min": float(np.min(bt)),
+        "max": float(np.max(bt)),
+    },
+}
+if gpu_samples:
+    g = np.array(gpu_samples)
+    stats["gpu"] = {
+        "n_samples": len(g),
+        "util_percent_mean": round(float(g[:, 1].mean()), 1),
+        "util_percent_median": round(float(np.median(g[:, 1])), 1),
+        "util_percent_max": float(g[:, 1].max()),
+        "frac_samples_util_below_20": round(float((g[:, 1] < 20).mean()), 3),
+        "mem_used_mib_max": float(g[:, 2].max()),
+    }
+print(json.dumps(stats, indent=1))
+os.makedirs(os.path.dirname(snakemake.params.stats_json) or ".", exist_ok=True)
+with open(snakemake.params.stats_json, "w") as fp:
+    json.dump(stats, fp, indent=1)

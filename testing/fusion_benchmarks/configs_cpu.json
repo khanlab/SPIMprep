@@ -1,0 +1,113 @@
+[
+ {
+  "name": "cpu_w128",
+  "backend": "numpy",
+  "n_workers": 128,
+  "out_chunks": [
+   256,
+   256,
+   256
+  ]
+ },
+ {
+  "name": "cpu_w128_pertask",
+  "backend": "numpy",
+  "n_workers": 128,
+  "out_chunks": [
+   256,
+   256,
+   256
+  ],
+  "dispatch": "per_task"
+ },
+ {
+  "name": "cpu_w32",
+  "backend": "numpy",
+  "n_workers": 32,
+  "out_chunks": [
+   256,
+   256,
+   256
+  ]
+ },
+ {
+  "name": "cpu_w64",
+  "backend": "numpy",
+  "n_workers": 64,
+  "out_chunks": [
+   256,
+   256,
+   256
+  ]
+ },
+ {
+  "name": "cpu_w96",
+  "backend": "numpy",
+  "n_workers": 96,
+  "out_chunks": [
+   256,
+   256,
+   256
+  ]
+ },
+ {
+  "name": "cpu_w128_out128",
+  "backend": "numpy",
+  "n_workers": 128,
+  "out_chunks": [
+   128,
+   128,
+   128
+  ]
+ },
+ {
+  "name": "cpu_w128_out128x512x512",
+  "backend": "numpy",
+  "n_workers": 128,
+  "out_chunks": [
+   128,
+   512,
+   512
+  ]
+ },
+ {
+  "name": "cpu_w64_out512",
+  "backend": "numpy",
+  "n_workers": 64,
+  "out_chunks": [
+   512,
+   512,
+   512
+  ]
+ },
+ {
+  "name": "cpu_w128_in128",
+  "backend": "numpy",
+  "n_workers": 128,
+  "out_chunks": [
+   256,
+   256,
+   256
+  ],
+  "in_chunks": [
+   128,
+   128,
+   128
+  ]
+ },
+ {
+  "name": "cpu_w128_in64x512x434",
+  "backend": "numpy",
+  "n_workers": 128,
+  "out_chunks": [
+   256,
+   256,
+   256
+  ],
+  "in_chunks": [
+   64,
+   512,
+   434
+  ]
+ }
+]

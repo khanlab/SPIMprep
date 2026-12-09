@@ -4,7 +4,9 @@ with open(snakemake.input.reg_result_pkl, "rb") as f:
     reg_result = pickle.load(f)
 
 
-fig = reg_result["pairwise_registration"]["summary_plot"][0]
+fig = reg_result["pairwise_registration"]["summary_plot"][
+    0
+]  # requires register(plot_summary=True)
 
 # Resize the figure before saving
 fig.set_size_inches(20, 30)

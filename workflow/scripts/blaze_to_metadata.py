@@ -64,6 +64,15 @@ if is_tiled:
     tiles_x = sorted(list(set(tilex)))
     tiles_y = sorted(list(set(tiley)))
 
+    # optionally restrict to a subset of tiles (e.g. for testing), using the
+    # tile indices as they appear in the filenames
+    subset_x = snakemake.config["import_blaze"].get("subset_tiles_x")
+    subset_y = snakemake.config["import_blaze"].get("subset_tiles_y")
+    if subset_x:
+        tiles_x = [t for t in tiles_x if t in [f"{int(i):02d}" for i in subset_x]]
+    if subset_y:
+        tiles_y = [t for t in tiles_y if t in [f"{int(i):02d}" for i in subset_y]]
+
 channels = sorted(list(set(channel)))
 prefixes = sorted(list(set(prefix)))
 
@@ -91,13 +100,21 @@ else:
     )
 
 
-raw_tif = tifffile.TiffFile(in_tif, mode="r")
+# NOTE: avoid raw_tif.series here -- for Blaze multi-file OME-TIFFs that walks
+# every IFD of every channel file (minutes over NFS). Get axes/shape from the
+# OME-XML instead (first page only).
+raw_tif = tifffile.TiffFile(in_tif, mode="r", _multifile=False)
 
-axes = raw_tif.series[0].get_axes()
-shape = raw_tif.series[0].get_shape()
-
-
-ome_dict = xmltodict.parse(raw_tif.ome_metadata)
+ome_dict = xmltodict.parse(raw_tif.pages.first.description)
+pixels = ome_dict["OME"]["Image"]["Pixels"]
+size_c, size_z = int(pixels["@SizeC"]), int(pixels["@SizeZ"])
+size_y, size_x = int(pixels["@SizeY"]), int(pixels["@SizeX"])
+if size_c > 1:
+    axes, shape = "CZYX", [size_c, size_z, size_y, size_x]
+elif size_z > 1:
+    axes, shape = "ZYX", [size_z, size_y, size_x]
+else:
+    axes, shape = "YX", [size_y, size_x]
 physical_size_x = ome_dict["OME"]["Image"]["Pixels"]["@PhysicalSizeX"]
 physical_size_y = ome_dict["OME"]["Image"]["Pixels"]["@PhysicalSizeY"]
 physical_size_z = ome_dict["OME"]["Image"]["Pixels"]["@PhysicalSizeZ"]
@@ -137,10 +154,23 @@ if is_tiled:
         map_tiles_to_chunk[tilex + tiley] = chunk
         chunks.append(chunk)
 
+    # filenames of each chunk (tile), for importing with the fast reader
+    metadata_tile_files = {
+        chunk: [
+            os.path.basename(
+                in_tif_pattern.format(tilex=tx, tiley=ty, prefix=prefixes[0], channel=c)
+            )
+            for c in channels
+        ]
+        for chunk, (tx, ty) in enumerate(product(tiles_x, tiles_y))
+    }
+
     for line in custom_metadata["TileConfiguration"]["@TileConfiguration"].split("  ")[
         1:
     ]:
         d = re.search(tile_pattern, line).groupdict()
+        if d["tilex"] + d["tiley"] not in map_tiles_to_chunk:
+            continue  # tile not in subset
         chunk = map_tiles_to_chunk[
             d["tilex"] + d["tiley"]
         ]  # want the key to have chunk instad of tilex,tiley, so map to that first
@@ -167,6 +197,8 @@ if is_tiled:
     metadata["lookup_tile_offset_x"] = map_x
     metadata["lookup_tile_offset_y"] = map_y
     metadata["lookup_tile_offset_z"] = map_z
+    if is_zstack:
+        metadata["tile_files"] = metadata_tile_files
 
 metadata["channels"] = channels
 
