@@ -30,8 +30,8 @@ import_blaze:
   threads: $CORES
 YAML
 SM_ZARR="$OUT/snakemake/bids/sub-reg/micr/sub-reg_sample-brain_acq-blaze_SPIM.ome.zarr"
-(cd "$REPO" && pixi run -e default snakemake --cores "$CORES" --notemp \
-  --configfile config/config.yml "$OUT/regression_config.yml" -- "$SM_ZARR")
+(cd "$REPO" && pixi run -e default snakemake "$SM_ZARR" --cores "$CORES" --notemp \
+  --configfile config/config.yml "$OUT/regression_config.yml")
 
 # standalone, same settings (the Snakemake pipeline always applies the
 # background-tile heuristic, so do the same here)
