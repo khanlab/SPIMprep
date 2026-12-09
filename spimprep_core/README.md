@@ -1,1 +1,154 @@
 # spimprep-core
+
+Standalone SPIMprep: turns a tiled UltraMicroscope Blaze acquisition (one
+OME-TIFF z-stack per tile and channel) into a flatfield-corrected, stitched,
+multiscale OME-Zarr on a single computer. It needs no Snakemake, cluster or
+cloud storage, and runs on Linux, macOS and Windows.
+
+It uses the same methods as the Snakemake pipeline in this repository:
+
+1. **import**: fast parallel reads of the Blaze z-stacks into a tile zarr.
+2. **flatfield**: BaSiC (BaSiCPy 2) fit per channel, then applied to every tile.
+3. **register**:
+   - automatic registration-channel selection, scored on the tile overlaps;
+   - registration with multiview-stitcher;
+   - per-tile intensity gains from the registered overlaps.
+4. **fuse**: chunked fusion into an OME-Zarr (NGFF 0.4) with a resolution
+   pyramid, omero channel labels/colours and `xyz_orientation`.
+
+## Install
+
+Needs Python 3.10–3.12, because BaSiCPy 2.0 requires `scipy<1.13`.
+
+The easiest way on any platform is [uv](https://docs.astral.sh/uv/), which also
+installs a suitable Python. Install uv first:
+
+- Windows (PowerShell): `powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"`
+- macOS/Linux: `curl -LsSf https://astral.sh/uv/install.sh | sh`
+
+Then install `spimprep`:
+
+```
+uv tool install --python 3.12 "git+https://github.com/khanlab/SPIMprep#subdirectory=spimprep_core"
+spimprep --help
+```
+
+With pip, in a Python 3.10–3.12 environment:
+
+```
+pip install "git+https://github.com/khanlab/SPIMprep#subdirectory=spimprep_core"
+```
+
+On Linux, PyPI's torch includes CUDA (several GB). For a smaller CPU-only
+install, add `--extra-index-url https://download.pytorch.org/whl/cpu` (pip) or
+`--index https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match`
+(uv). For GPU fusion on Linux with an NVIDIA GPU, install the `gpu` extra
+(`spimprep-core[gpu]`, which adds cupy).
+
+## Use
+
+Run the whole pipeline:
+
+```
+spimprep run /path/to/blaze_folder sample.ome.zarr --channels Abeta PI Lectin
+```
+
+Or run it step by step. The steps share a work directory:
+
+```
+spimprep import    /path/to/blaze_folder work --channels Abeta PI Lectin
+spimprep flatfield work
+spimprep register  work
+spimprep fuse      work sample.ome.zarr
+```
+
+Useful options (see `spimprep <command> --help`):
+
+| option | meaning |
+|---|---|
+| `-j N` | worker processes (default: all cores) |
+| `--tiles-x I ..`, `--tiles-y J ..` | import only these tiles (indices as in the filenames) |
+| `--rescale F` | intensity scaling on import (default 0.5) |
+| `--no-flatfield` (run) | skip flatfield correction |
+| `--reg-channel NAME\|INDEX` | registration channel (default: chosen automatically) |
+| `--binning N` | registration binning (default 4) |
+| `--no-gains` | no per-tile intensity equalisation |
+| `--fusion-backend numpy\|cupy` | fusion on CPU or GPU (default: GPU if usable) |
+| `--config FILE` | YAML settings file |
+| `--set key=value` | any setting, e.g. `--set fusion.output_chunksize={z: 128, y: 256, x: 256}` |
+
+`spimprep config` prints all settings and their defaults. Settings are applied
+in this order, later ones winning:
+
+1. packaged defaults;
+2. `WORK/config.yaml`, which records the settings last used;
+3. `--config` files;
+4. flags.
+
+### Work directory
+
+| file | contents |
+|---|---|
+| `layout.json` | tiles, channels, stage positions (µm), voxel spacing |
+| `raw.zarr` | imported tiles (tile, channel, z, y, x) |
+| `flatfield/channel-NN/` | BaSiC models |
+| `flatcorr.zarr` | corrected tiles (the registration/fusion input) |
+| `affines.npz` | registration affine per tile (`tile_<i>`, 4×4, world zyx in µm) |
+| `tilegains.npz` | per-tile intensity gains |
+| `qc/` | `channelscores.json`, `registration.json`, `tilegains.json`, `fusionstats.json` |
+
+`--clean-work` (with `run`) deletes the two tile zarrs at the end.
+
+### Python API
+
+```python
+from spimprep_core import config, pipeline
+cfg = config.load(overrides={"import.channels": ["Abeta", "PI"], "workers": 8})
+pipeline.run_all("blaze_folder", "sample.ome.zarr", cfg)
+```
+
+## Stitching backends
+
+Registration and fusion go through `spimprep_core.stitching.StitchBackend`. A
+backend gets a `TileSet` with:
+
+- lazy tile arrays;
+- world origins and spacing;
+- channel names;
+- optional intensity gains.
+
+It returns per-tile 4×4 affines (`register`) or writes the OME-Zarr (`fuse`).
+The multiview-stitcher implementation is in `stitching/mvstitcher.py`. Another
+backend registers itself with `register_backend(name, factory)` and is chosen
+with `--set registration.backend=name`.
+
+## Platforms and performance
+
+- Heavy steps use process pools, because zarr-python 3 does not scale with
+  threads.
+- On Linux the workers fork. On macOS and Windows they are spawned, so each
+  worker gets its state once through the pool initializer.
+- Fusion is slower with spawn: 174 s vs 37 s on a 2×2-tile test with 12
+  workers. The pyramid levels pickle the downsampling function for every block.
+- Blaze tiles are read with one sequential read per z-slab: `os.preadv` where
+  available, seek + readinto on Windows.
+
+## Not supported yet
+
+- Blaze per-plane files (`..._xyz-Table Z####.ome.tif`).
+- Single-tile acquisitions.
+- Imaris input/output.
+- The HTML stitching QC report of the Snakemake pipeline (the QC JSONs are
+  written).
+
+## Tests
+
+```
+pip install -e "spimprep_core[test]"
+pytest spimprep_core/tests                 # synthetic data, ~2 min
+spimprep_core/tests/regression/run_regression.sh BLAZE_DIR OUT_DIR   # vs Snakemake
+```
+
+`python -m spimprep_core.testing` writes synthetic Blaze data
+(`synthetic OUT`). It also cuts small subsets of real acquisitions
+(`subset SRC OUT --tiles-x .. --tiles-y .. --z Z0 Z1`).

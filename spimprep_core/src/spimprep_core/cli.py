@@ -39,41 +39,83 @@ FLAG_KEYS = {
 
 def _common(p):
     g = p.add_argument_group("common options")
-    g.add_argument("--config", action="append", default=[], metavar="FILE",
-                   help="YAML config file (can be repeated; later files win)")
-    g.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
-                   help="set any config key, e.g. --set fusion.dispatch=per_task")
-    g.add_argument("-j", "--workers", type=int, help="worker processes (default: all cores)")
-    g.add_argument("--start-method", choices=["auto", "fork", "spawn", "forkserver"],
-                   help="process start method (default: fork on Linux, spawn elsewhere)")
+    g.add_argument(
+        "--config",
+        action="append",
+        default=[],
+        metavar="FILE",
+        help="YAML config file (can be repeated; later files win)",
+    )
+    g.add_argument(
+        "--set",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="set any config key, e.g. --set fusion.dispatch=per_task",
+    )
+    g.add_argument(
+        "-j", "--workers", type=int, help="worker processes (default: all cores)"
+    )
+    g.add_argument(
+        "--start-method",
+        choices=["auto", "fork", "spawn", "forkserver"],
+        help="process start method (default: fork on Linux, spawn elsewhere)",
+    )
     g.add_argument("-v", "--verbose", action="store_true")
     g.add_argument("-q", "--quiet", action="store_true")
 
 
 def _import_opts(p):
     g = p.add_argument_group("import")
-    g.add_argument("--channels", nargs="+", metavar="NAME",
-                   help="stain names, in channel order (C00, C01, ...)")
-    g.add_argument("--rescale", type=float, help="intensity rescaling on import (default 0.5)")
-    g.add_argument("--tiles-x", nargs="+", type=int, metavar="I",
-                   help="only these tile indices (first index in the filenames)")
-    g.add_argument("--tiles-y", nargs="+", type=int, metavar="J",
-                   help="only these tile indices (second index in the filenames)")
+    g.add_argument(
+        "--channels",
+        nargs="+",
+        metavar="NAME",
+        help="stain names, in channel order (C00, C01, ...)",
+    )
+    g.add_argument(
+        "--rescale", type=float, help="intensity rescaling on import (default 0.5)"
+    )
+    g.add_argument(
+        "--tiles-x",
+        nargs="+",
+        type=int,
+        metavar="I",
+        help="only these tile indices (first index in the filenames)",
+    )
+    g.add_argument(
+        "--tiles-y",
+        nargs="+",
+        type=int,
+        metavar="J",
+        help="only these tile indices (second index in the filenames)",
+    )
     g.add_argument("--z-slab", type=int, help="z-planes per read (default 32)")
 
 
 def _flatfield_opts(p):
     g = p.add_argument_group("flatfield")
-    g.add_argument("--device", choices=["auto", "cpu", "cuda", "mps"], help="BaSiC device")
-    g.add_argument("--max-images", type=int, help="planes sampled per channel (default 5000)")
+    g.add_argument(
+        "--device", choices=["auto", "cpu", "cuda", "mps"], help="BaSiC device"
+    )
+    g.add_argument(
+        "--max-images", type=int, help="planes sampled per channel (default 5000)"
+    )
 
 
 def _register_opts(p):
     g = p.add_argument_group("registration")
-    g.add_argument("--reg-channel", metavar="NAME|INDEX|auto",
-                   help="registration channel (default: auto, scored on tile overlaps)")
-    g.add_argument("--binning", type=int, help="registration binning in z, y and x (default 4)")
-    g.add_argument("--no-gains", action="store_true", help="no per-tile intensity equalisation")
+    g.add_argument(
+        "--reg-channel",
+        metavar="NAME|INDEX|auto",
+        help="registration channel (default: auto, scored on tile overlaps)",
+    )
+    g.add_argument(
+        "--binning", type=int, help="registration binning in z, y and x (default 4)"
+    )
+    g.add_argument(
+        "--no-gains", action="store_true", help="no per-tile intensity equalisation"
+    )
     g.add_argument("--gains-mode", choices=["tile", "tile_z"])
 
 
@@ -81,7 +123,9 @@ def _fuse_opts(p):
     g = p.add_argument_group("fusion")
     g.add_argument("--fusion-backend", choices=["auto", "numpy", "cupy"])
     g.add_argument("--fusion-workers", type=int, help="concurrent output blocks")
-    g.add_argument("--chunk", type=int, help="output chunk size (z, y and x; default 256)")
+    g.add_argument(
+        "--chunk", type=int, help="output chunk size (z, y and x; default 256)"
+    )
     g.add_argument("--orientation", help="xyz_orientation attribute (default RPI)")
 
 
@@ -98,8 +142,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("output", help="output OME-Zarr (e.g. sample.ome.zarr)")
     p.add_argument("--work", help="work directory (default: <output>_work)")
     p.add_argument("--no-flatfield", action="store_true")
-    p.add_argument("--clean-work", action="store_true",
-                   help="delete the intermediate tile zarrs at the end")
+    p.add_argument(
+        "--clean-work",
+        action="store_true",
+        help="delete the intermediate tile zarrs at the end",
+    )
     for f in (_import_opts, _flatfield_opts, _register_opts, _fuse_opts, _common):
         f(p)
 
@@ -161,7 +208,11 @@ def resolve_config(args) -> dict:
 
 
 def setup_logging(args) -> None:
-    level = logging.DEBUG if args.verbose else logging.WARNING if args.quiet else logging.INFO
+    level = (
+        logging.DEBUG
+        if args.verbose
+        else logging.WARNING if args.quiet else logging.INFO
+    )
     logging.basicConfig(
         level=level,
         format="%(asctime)s %(levelname)s %(message)s",
@@ -180,13 +231,15 @@ def main(argv=None) -> int:
     if args.command == "config":
         sys.stdout.write(yaml.safe_dump(cfg, sort_keys=False))
     elif args.command == "run":
-        pipeline.run_all(args.input, args.output, cfg, work=args.work,
-                         clean_work=args.clean_work)
+        pipeline.run_all(
+            args.input, args.output, cfg, work=args.work, clean_work=args.clean_work
+        )
     elif args.command == "import":
         pipeline.run_import(args.input, args.work, cfg)
     elif args.command == "flatfield":
-        pipeline.run_flatfield(args.work, cfg, fit=not args.apply_only,
-                               apply=not args.fit_only)
+        pipeline.run_flatfield(
+            args.work, cfg, fit=not args.apply_only, apply=not args.fit_only
+        )
     elif args.command == "register":
         pipeline.run_register(args.work, cfg)
     elif args.command == "fuse":

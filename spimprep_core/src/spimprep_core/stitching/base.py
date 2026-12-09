@@ -102,7 +102,9 @@ class _GainScaler:
         lg = self.log_gains[self.gain_tiles.index(int(i_tile))]  # (c, bins)
         if lg.shape[1] > 1:
             zz = np.arange(self.n_z)
-            lg = np.stack([np.interp(zz, self.centers, lg[c]) for c in range(lg.shape[0])])
+            lg = np.stack(
+                [np.interp(zz, self.centers, lg[c]) for c in range(lg.shape[0])]
+            )
             f = np.exp(-lg)[:, :, None, None]
         else:
             f = np.exp(-lg[:, 0])[:, None, None, None]
@@ -121,5 +123,7 @@ def get_backend(name: str = "multiview-stitcher") -> StitchBackend:
         # built-in backends register themselves on import
         from . import mvstitcher  # noqa: F401
     if name not in _BACKENDS:
-        raise ValueError(f"unknown stitching backend {name!r}; have {sorted(_BACKENDS)}")
+        raise ValueError(
+            f"unknown stitching backend {name!r}; have {sorted(_BACKENDS)}"
+        )
     return _BACKENDS[name]()

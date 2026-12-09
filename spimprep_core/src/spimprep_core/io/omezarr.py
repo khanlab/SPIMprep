@@ -8,7 +8,9 @@ import zarr
 def omero_channels(channels: list, ocfg: dict) -> list:
     cmap = ocfg.get("color_mapping") or {}
     default = ocfg.get("default_color", "FFFFFF")
-    window = dict(ocfg.get("window") or {"min": 0, "max": 65535, "start": 0, "end": 65535})
+    window = dict(
+        ocfg.get("window") or {"min": 0, "max": 65535, "start": 0, "end": 65535}
+    )
     return [
         {
             "label": str(name),

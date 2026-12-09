@@ -75,7 +75,12 @@ def import_tiles(src_dir, work, cfg: dict) -> TileLayout:
         for ic, f in enumerate(t.files)
     }
     n_fast = sum(r.fast for r in readers.values())
-    log.info("opened %d files in %.1fs (fast path %d)", len(readers), time.time() - t0, n_fast)
+    log.info(
+        "opened %d files in %.1fs (fast path %d)",
+        len(readers),
+        time.time() - t0,
+        n_fast,
+    )
     nz, ny, nx = layout.shape_zyx
     for r in readers.values():
         if tuple(r.shape) != (nz, ny, nx):
@@ -100,7 +105,12 @@ def import_tiles(src_dir, work, cfg: dict) -> TileLayout:
         tasks,
         n_workers(cfg),
         initializer=_init_worker,
-        initargs=(readers, out_path, float(icfg.get("intensity_rescaling", 1.0)), z_slab),
+        initargs=(
+            readers,
+            out_path,
+            float(icfg.get("intensity_rescaling", 1.0)),
+            z_slab,
+        ),
         label="import",
     )
     dt = time.time() - t0

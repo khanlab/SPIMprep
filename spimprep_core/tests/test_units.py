@@ -18,8 +18,9 @@ def test_config_precedence(tmp_path):
     f = tmp_path / "c.yaml"
     f.write_text("fusion:\n  backend: numpy\n  n_workers: 3\nworkers: 5\n")
     config_mod.save({"workers": 2, "flatfield": {"enabled": False}}, tmp_path / "w")
-    cfg = config_mod.load(work=tmp_path / "w", config_files=[f],
-                          overrides={"fusion.n_workers": 7})
+    cfg = config_mod.load(
+        work=tmp_path / "w", config_files=[f], overrides={"fusion.n_workers": 7}
+    )
     assert cfg["workers"] == 5  # file beats work config
     assert cfg["flatfield"]["enabled"] is False  # from work config
     assert cfg["fusion"]["backend"] == "numpy"
@@ -29,8 +30,21 @@ def test_config_precedence(tmp_path):
 
 def test_cli_flags_map_to_config():
     args = cli.build_parser().parse_args(
-        ["run", "in", "out.ome.zarr", "--channels", "A", "B", "--binning", "2",
-         "--no-gains", "--reg-channel", "1", "--set", "fusion.dispatch=per_task"]
+        [
+            "run",
+            "in",
+            "out.ome.zarr",
+            "--channels",
+            "A",
+            "B",
+            "--binning",
+            "2",
+            "--no-gains",
+            "--reg-channel",
+            "1",
+            "--set",
+            "fusion.dispatch=per_task",
+        ]
     )
     cfg = cli.resolve_config(args)
     assert cfg["import"]["channels"] == ["A", "B"]
@@ -47,7 +61,11 @@ def test_blaze_layout(synthetic):
     assert layout.shape_zyx == list(truth["volume"].shape[1:2]) + [192, 160]
     np.testing.assert_allclose(layout.origins(), truth["stage_origins"], atol=1e-4)
     # tiles are numbered over product(tiles_x, tiles_y)
-    assert [t.grid for t in layout.tiles][:3] == [["00", "00"], ["00", "01"], ["00", "02"]]
+    assert [t.grid for t in layout.tiles][:3] == [
+        ["00", "00"],
+        ["00", "01"],
+        ["00", "02"],
+    ]
     sub = read_blaze_layout(src, subset_tiles_x=[1], subset_tiles_y=[0, 2])
     assert [t.grid for t in sub.tiles] == [["01", "00"], ["01", "02"]]
     with pytest.raises(ValueError):
@@ -74,7 +92,9 @@ def test_blaze_tif_fast_and_portable_read(tmp_path, monkeypatch):
 def test_solve_gains_recovers_known_gains():
     # 4 x 4 tile grid, face neighbours
     n = 16
-    pairs = [(i, i + 1) for i in range(n) if i % 4 != 3] + [(i, i + 4) for i in range(12)]
+    pairs = [(i, i + 1) for i in range(n) if i % 4 != 3] + [
+        (i, i + 4) for i in range(12)
+    ]
     rng = np.random.default_rng(0)
     g_true = rng.normal(0, 0.1, n)
     g_true -= g_true.mean()

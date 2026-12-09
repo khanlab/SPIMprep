@@ -123,7 +123,10 @@ def fit_channel(zarr_path, channel: int, out_dir, cfg: dict) -> dict:
     opts = dict(fcfg.get("fitting_opts") or {})
     if opts.get("working_size") == "tile":
         opts["working_size"] = list(images.shape[1:])
-    if opts.get("get_darkfield") and opts.get("fitting_mode", "approximate") == "approximate":
+    if (
+        opts.get("get_darkfield")
+        and opts.get("fitting_mode", "approximate") == "approximate"
+    ):
         # BaSiCPy 2.0 #175: otherwise the fit stops early with a NaN flatfield
         opts["max_iterations"] = max(
             int(opts.get("max_iterations", 500)), images.shape[0] + 1000

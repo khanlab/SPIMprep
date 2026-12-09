@@ -73,7 +73,9 @@ def run_tasks(
         for i, t in enumerate(tasks):
             results[i] = func(*call_args(t))
             if (i + 1) % step == 0:
-                log.info("%s: %d/%d (%.0fs)", label, i + 1, len(tasks), time.time() - t0)
+                log.info(
+                    "%s: %d/%d (%.0fs)", label, i + 1, len(tasks), time.time() - t0
+                )
         return results
 
     with pool(min(n_workers, len(tasks)), initializer, tuple(initargs)) as ex:
@@ -81,5 +83,7 @@ def run_tasks(
         for k, f in enumerate(as_completed(futs)):
             results[futs[f]] = f.result()
             if (k + 1) % step == 0 or k + 1 == len(tasks):
-                log.info("%s: %d/%d (%.0fs)", label, k + 1, len(tasks), time.time() - t0)
+                log.info(
+                    "%s: %d/%d (%.0fs)", label, k + 1, len(tasks), time.time() - t0
+                )
     return results

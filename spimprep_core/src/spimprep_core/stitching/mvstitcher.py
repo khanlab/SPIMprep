@@ -67,7 +67,9 @@ def fused_stack_properties(sims):
 
     return fusion.calc_fusion_stack_properties(
         sims,
-        params=[si_utils.get_affine_from_sim(s, transform_key=METADATA_KEY) for s in sims],
+        params=[
+            si_utils.get_affine_from_sim(s, transform_key=METADATA_KEY) for s in sims
+        ],
         spacing=si_utils.get_spacing_from_sim(sims[0]),
         mode="union",
     )
@@ -81,7 +83,11 @@ def cupy_usable() -> tuple[bool, str]:
     except Exception as e:  # noqa: BLE001
         return False, f"cupy not importable ({e.__class__.__name__})"
     check = subprocess.run(
-        [sys.executable, "-c", "import cupy; assert cupy.cuda.runtime.getDeviceCount() > 0"],
+        [
+            sys.executable,
+            "-c",
+            "import cupy; assert cupy.cuda.runtime.getDeviceCount() > 0",
+        ],
         capture_output=True,
         text=True,
     )
@@ -99,13 +105,21 @@ class MultiviewStitcherBackend(StitchBackend):
         import dask
         from multiview_stitcher import msi_utils, registration
 
-        msims = [msi_utils.get_msim_from_sim(_sim(tiles, i)) for i in range(tiles.n_tiles)]
+        msims = [
+            msi_utils.get_msim_from_sim(_sim(tiles, i)) for i in range(tiles.n_tiles)
+        ]
         sel = [i for i in range(tiles.n_tiles) if include[i]]
         reg_opts = {
             k: v
             for k, v in opts.items()
-            if k not in ("backend", "exclude_background_tiles", "exclude_background_min_tiles",
-                         "quality_threshold", "n_parallel_pairwise_regs")
+            if k
+            not in (
+                "backend",
+                "exclude_background_tiles",
+                "exclude_background_min_tiles",
+                "quality_threshold",
+                "n_parallel_pairwise_regs",
+            )
         }
         if "registration_binning" in reg_opts:
             reg_opts["registration_binning"] = {
@@ -120,18 +134,24 @@ class MultiviewStitcherBackend(StitchBackend):
                 new_transform_key=REGISTERED_KEY,
                 pre_registration_pruning_method="keep_axis_aligned",
                 post_registration_do_quality_filter=True,
-                post_registration_quality_threshold=float(opts.get("quality_threshold", 0.6)),
+                post_registration_quality_threshold=float(
+                    opts.get("quality_threshold", 0.6)
+                ),
                 n_parallel_pairwise_regs=int(opts.get("n_parallel_pairwise_regs", 64)),
                 return_dict=True,
                 **reg_opts,
             )
         affines = np.stack(
             [
-                np.asarray(
-                    msi_utils.get_transform_from_msim(msims[i], transform_key=REGISTERED_KEY)[0]
+                (
+                    np.asarray(
+                        msi_utils.get_transform_from_msim(
+                            msims[i], transform_key=REGISTERED_KEY
+                        )[0]
+                    )
+                    if include[i]
+                    else np.eye(4)
                 )
-                if include[i]
-                else np.eye(4)
                 for i in range(tiles.n_tiles)
             ]
         )
@@ -172,7 +192,11 @@ class MultiviewStitcherBackend(StitchBackend):
         _fusion_pool.quiet_warnings()
         sims = build_sims(tiles, affines)
         osp = fused_stack_properties(sims)
-        log.info("fused volume: shape %s, spacing %s um", dict(osp["shape"]), dict(osp["spacing"]))
+        log.info(
+            "fused volume: shape %s, spacing %s um",
+            dict(osp["shape"]),
+            dict(osp["spacing"]),
+        )
 
         state = {"executor": None, "func": None, "batches": []}
 
@@ -215,7 +239,10 @@ class MultiviewStitcherBackend(StitchBackend):
                     "ome_zarr": True,
                     "ngff_version": str(opts.get("ngff_version", "0.4")),
                 },
-                batch_options={"batch_func": batch_func, "n_batch": max(1, n_workers) * 8},
+                batch_options={
+                    "batch_func": batch_func,
+                    "n_batch": max(1, n_workers) * 8,
+                },
             )
         finally:
             if state["executor"] is not None:

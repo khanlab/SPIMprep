@@ -32,8 +32,9 @@ _W: dict = {}
 
 
 def _init(path, mask_ch, thr, z_step, ds, sigma):
-    _W.update(path=path, mask_ch=mask_ch, thr=thr, z_step=z_step, ds=ds,
-              sigma=sigma, arr=None)
+    _W.update(
+        path=path, mask_ch=mask_ch, thr=thr, z_step=z_step, ds=ds, sigma=sigma, arr=None
+    )
 
 
 def _measure(p, b, i, j, za0, za1, dz, si, sj, ext):
@@ -41,8 +42,8 @@ def _measure(p, b, i, j, za0, za1, dz, si, sj, ext):
         _W["arr"] = zarr.open_array(_W["path"], mode="r")
     a, ds, zs = _W["arr"], _W["ds"], _W["z_step"]
     (ya, xa), (yb, xb), (ey, ex) = si, sj, ext
-    A = a[i, :, za0:za1:zs, ya:ya + ey:ds, xa:xa + ex:ds]
-    B = a[j, :, za0 + dz:za1 + dz:zs, yb:yb + ey:ds, xb:xb + ex:ds]
+    A = a[i, :, za0:za1:zs, ya : ya + ey : ds, xa : xa + ex : ds]
+    B = a[j, :, za0 + dz : za1 + dz : zs, yb : yb + ey : ds, xb : xb + ex : ds]
     n = min(A.shape[1], B.shape[1])
     out = inorm.overlap_log_ratios(
         A[:, :n], B[:, :n], _W["mask_ch"], _W["thr"], sigma=_W["sigma"]
@@ -102,8 +103,12 @@ def estimate_gains(
     z_bins = list(range(0, n_z, zc))
     tasks = []
     for p, (i, j, (lo, hi)) in enumerate(overlaps):
-        si, ei = inorm.world_box_to_index_box(lo, hi, origins[i], spacing, affines[i], (n_z, n_y, n_x))
-        sj, ej = inorm.world_box_to_index_box(lo, hi, origins[j], spacing, affines[j], (n_z, n_y, n_x))
+        si, ei = inorm.world_box_to_index_box(
+            lo, hi, origins[i], spacing, affines[i], (n_z, n_y, n_x)
+        )
+        sj, ej = inorm.world_box_to_index_box(
+            lo, hi, origins[j], spacing, affines[j], (n_z, n_y, n_x)
+        )
         ext = np.minimum(ei - si, ej - sj)
         if np.any(ext[1:] < min_overlap_px):
             continue
@@ -111,14 +116,29 @@ def estimate_gains(
             za0, za1 = max(si[0], z0), min(si[0] + ext[0], z0 + zc)
             if za1 - za0 < z_step:
                 continue
-            tasks.append((p, b, i, j, int(za0), int(za1), int(sj[0] - si[0]),
-                          tuple(int(v) for v in si[1:]), tuple(int(v) for v in sj[1:]),
-                          tuple(int(v) for v in ext[1:])))
+            tasks.append(
+                (
+                    p,
+                    b,
+                    i,
+                    j,
+                    int(za0),
+                    int(za1),
+                    int(sj[0] - si[0]),
+                    tuple(int(v) for v in si[1:]),
+                    tuple(int(v) for v in sj[1:]),
+                    tuple(int(v) for v in ext[1:]),
+                )
+            )
     t0 = time.time()
     results = parallel.run_tasks(
-        _measure, tasks, n_workers(cfg), initializer=_init,
+        _measure,
+        tasks,
+        n_workers(cfg),
+        initializer=_init,
         initargs=(str(zarr_path), mask_ch, thr, z_step, ds, sigma),
-        label="tile gains", n_reports=4,
+        label="tile gains",
+        n_reports=4,
     )
     log.info("measured %d overlap samples in %.0fs", len(tasks), time.time() - t0)
 
@@ -145,7 +165,9 @@ def estimate_gains(
     ja = np.array([j for _, j in pairs], int)
     for c in range(n_ch):
         wsum = W[c].sum(1)
-        r_all = np.where(wsum > 0, np.nansum(R[c] * W[c], 1) / np.maximum(wsum, 1), np.nan)
+        r_all = np.where(
+            wsum > 0, np.nansum(R[c] * W[c], 1) / np.maximum(wsum, 1), np.nan
+        )
         g_tile, _, w_robust = inorm.solve_gains_robust(
             n_tiles, pairs, r_all, np.sqrt(wsum), ridge=ridge
         )
@@ -154,7 +176,9 @@ def estimate_gains(
             valid = np.zeros((n_tiles, n_bins), bool)
             for b in range(n_bins):
                 rb = R[c, :, b] - (g_tile[ia] - g_tile[ja])
-                d_b, _ = inorm.solve_gains(n_tiles, pairs, rb, np.sqrt(W[c, :, b]), ridge=ridge)
+                d_b, _ = inorm.solve_gains(
+                    n_tiles, pairs, rb, np.sqrt(W[c, :, b]), ridge=ridge
+                )
                 meas = np.isfinite(rb)
                 for k in set(ia[meas]) | set(ja[meas]):
                     delta[k, b], valid[k, b] = d_b[k], True
@@ -162,7 +186,9 @@ def estimate_gains(
             log_gains[:, c, :] = g_tile[:, None] + np.nan_to_num(d_s)
         else:
             log_gains[:, c, :] = g_tile[:, None]
-        log_gains[:, c, :] = np.clip(log_gains[:, c, :], -max_abs_log_gain, max_abs_log_gain)
+        log_gains[:, c, :] = np.clip(
+            log_gains[:, c, :], -max_abs_log_gain, max_abs_log_gain
+        )
         corr = R[c] - (log_gains[ia, c, :] - log_gains[ja, c, :]) if n_pairs else R[c]
         ok = np.isfinite(R[c])
 
@@ -175,9 +201,14 @@ def estimate_gains(
             "median_abs_log_ratio_after": stat(np.median, corr),
             "p90_abs_log_ratio_before": stat(lambda v: np.percentile(v, 90), R[c]),
             "p90_abs_log_ratio_after": stat(lambda v: np.percentile(v, 90), corr),
-            "gain_range": [float(np.exp(log_gains[:, c].min())), float(np.exp(log_gains[:, c].max()))],
+            "gain_range": [
+                float(np.exp(log_gains[:, c].min())),
+                float(np.exp(log_gains[:, c].max())),
+            ],
             "tile_gain": [float(v) for v in np.exp(log_gains[:, c].mean(1))],
-            "pair_log_ratio_before": [None if not np.isfinite(v) else float(v) for v in r_all],
+            "pair_log_ratio_before": [
+                None if not np.isfinite(v) else float(v) for v in r_all
+            ],
             "pair_log_ratio_after": [
                 None if not np.isfinite(v) else float(v - (g_tile[i] - g_tile[j]))
                 for v, (i, j) in zip(r_all, pairs)
@@ -187,13 +218,21 @@ def estimate_gains(
         ch = qc["channels"][layout.channels[c]]
         log.info(
             "gains %s: mismatch %s -> %s, range %.3f-%.3f",
-            layout.channels[c], ch["median_abs_log_ratio_before"],
-            ch["median_abs_log_ratio_after"], *ch["gain_range"],
+            layout.channels[c],
+            ch["median_abs_log_ratio_before"],
+            ch["median_abs_log_ratio_after"],
+            *ch["gain_range"],
         )
 
     if out_npz:
-        np.savez(out_npz, log_gains=log_gains, tiles=np.array(tile_ids),
-                 z_bin_starts=np.array(z_bins), z_bin_size=zc, mode=mode)
+        np.savez(
+            out_npz,
+            log_gains=log_gains,
+            tiles=np.array(tile_ids),
+            z_bin_starts=np.array(z_bins),
+            z_bin_size=zc,
+            mode=mode,
+        )
     if out_qc:
         Path(out_qc).parent.mkdir(parents=True, exist_ok=True)
         Path(out_qc).write_text(json.dumps(qc, indent=1))

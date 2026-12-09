@@ -37,10 +37,20 @@ def run_dirs(synthetic, tmp_path_factory):
 
 def test_outputs_exist(run_dirs):
     work, out, _ = run_dirs
-    for p in ("layout.json", "config.yaml", "raw.zarr", "flatcorr.zarr", "affines.npz",
-              "tilegains.npz", "qc/channelscores.json", "qc/tilegains.json",
-              "qc/registration.json", "qc/fusionstats.json",
-              "flatfield/channel-00/profiles.npz", "flatfield/channel-01/fit_info.json"):
+    for p in (
+        "layout.json",
+        "config.yaml",
+        "raw.zarr",
+        "flatcorr.zarr",
+        "affines.npz",
+        "tilegains.npz",
+        "qc/channelscores.json",
+        "qc/tilegains.json",
+        "qc/registration.json",
+        "qc/fusionstats.json",
+        "flatfield/channel-00/profiles.npz",
+        "flatfield/channel-01/fit_info.json",
+    ):
         assert (work / p).exists(), p
 
 
@@ -85,7 +95,7 @@ def test_fused_matches_ground_truth(run_dirs):
     off = np.round((np.zeros(3) - origin) / scale).astype(int)
     z = vol.shape[1] // 2
     ny, nx = vol.shape[2:]
-    f = np.asarray(fused[0, 0, z + off[0], off[1]:off[1] + ny, off[2]:off[2] + nx])
+    f = np.asarray(fused[0, 0, z + off[0], off[1] : off[1] + ny, off[2] : off[2] + nx])
     # same footprint up to the registration gauge (a few pixels)
     ncc, dy, dx = best_ncc(f[8:-8, 8:-8], vol[0, z, 8:-8, 8:-8], max_shift=6)
     assert ncc > 0.9, (ncc, dy, dx)
@@ -107,13 +117,39 @@ def test_cli_steps_spawn(synthetic, tmp_path):
     """Per-step CLI with spawn workers (the macOS/Windows code path)."""
     src, _ = synthetic
     work, out = tmp_path / "w", tmp_path / "o.ome.zarr"
-    common = ["-j", "2", "--start-method", "spawn",
-              "--set", "flatfield.max_n_images=60",
-              "--set", "fusion.output_chunksize={z: 32, y: 128, x: 128}",
-              "--set", "flatfield.out_chunks=[32, 128, 128]",
-              "--set", "intensity_normalization.z_bin=32"]
-    assert cli.main(["import", str(src), str(work), "--rescale", "1",
-                     "--tiles-x", "0", "1", "--tiles-y", "0", "1", *common]) == 0
+    common = [
+        "-j",
+        "2",
+        "--start-method",
+        "spawn",
+        "--set",
+        "flatfield.max_n_images=60",
+        "--set",
+        "fusion.output_chunksize={z: 32, y: 128, x: 128}",
+        "--set",
+        "flatfield.out_chunks=[32, 128, 128]",
+        "--set",
+        "intensity_normalization.z_bin=32",
+    ]
+    assert (
+        cli.main(
+            [
+                "import",
+                str(src),
+                str(work),
+                "--rescale",
+                "1",
+                "--tiles-x",
+                "0",
+                "1",
+                "--tiles-y",
+                "0",
+                "1",
+                *common,
+            ]
+        )
+        == 0
+    )
     assert cli.main(["flatfield", str(work), *common]) == 0
     assert cli.main(["register", str(work), "--binning", "2", *common]) == 0
     assert cli.main(["fuse", str(work), str(out), *common]) == 0

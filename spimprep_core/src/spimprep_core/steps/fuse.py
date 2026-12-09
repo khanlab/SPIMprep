@@ -20,7 +20,9 @@ def fuse(work, out_path, cfg: dict) -> dict:
     work = Path(work)
     layout = TileLayout.load(work)
     gains_npz = work / tile_gains.GAINS_NPZ
-    use_gains = cfg["intensity_normalization"].get("enabled", True) and gains_npz.exists()
+    use_gains = (
+        cfg["intensity_normalization"].get("enabled", True) and gains_npz.exists()
+    )
     tiles = tileset(work, cfg, layout, gains_npz=gains_npz if use_gains else None)
     if (work / AFFINES_NPZ).exists():
         affines = load_affines(work / AFFINES_NPZ, layout.n_tiles)

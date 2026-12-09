@@ -86,25 +86,43 @@ def register(work, cfg: dict) -> dict:
         include = tiles_with_sample(tiles.data, reg_channel)
     else:
         include = [True] * tiles.n_tiles
-    log.info("registering %d/%d tiles on channel %s", sum(include), tiles.n_tiles,
-             layout.channels[reg_channel])
+    log.info(
+        "registering %d/%d tiles on channel %s",
+        sum(include),
+        tiles.n_tiles,
+        layout.channels[reg_channel],
+    )
     backend = get_backend(rcfg.get("backend", "multiview-stitcher"))
     result = backend.register(tiles, reg_channel, include, rcfg)
     save_affines(work / AFFINES_NPZ, result.affines)
     for i, A in enumerate(result.affines):
         log.debug("tile %d translation %s", i, np.round(A[:3, 3], 2).tolist())
-    info = dict(result.info, registration_channel=layout.channels[reg_channel],
-                included=include)
+    info = dict(
+        result.info, registration_channel=layout.channels[reg_channel], included=include
+    )
     (work / "qc").mkdir(exist_ok=True)
-    (work / "qc" / "registration.json").write_text(json.dumps(
-        dict(info, translations_um=[np.round(A[:3, 3], 3).tolist() for A in result.affines]),
-        indent=1))
+    (work / "qc" / "registration.json").write_text(
+        json.dumps(
+            dict(
+                info,
+                translations_um=[
+                    np.round(A[:3, 3], 3).tolist() for A in result.affines
+                ],
+            ),
+            indent=1,
+        )
+    )
 
     gains_npz = work / tile_gains.GAINS_NPZ
     if cfg["intensity_normalization"].get("enabled", True):
         tile_gains.estimate_gains(
-            zarr_path, layout, result.affines, cfg, selected_channel=reg_channel,
-            out_npz=gains_npz, out_qc=work / tile_gains.GAINS_QC_JSON,
+            zarr_path,
+            layout,
+            result.affines,
+            cfg,
+            selected_channel=reg_channel,
+            out_npz=gains_npz,
+            out_qc=work / tile_gains.GAINS_QC_JSON,
         )
     elif gains_npz.exists():
         gains_npz.unlink()

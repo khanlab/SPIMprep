@@ -1,7 +1,7 @@
 """Test data: synthetic Blaze acquisitions and subsets of real ones.
 
-    python -m spimprep_core.testing synthetic OUT_DIR
-    python -m spimprep_core.testing subset SRC_DIR OUT_DIR --tiles-x 1 2 --tiles-y 20 21 --z 800 896
+python -m spimprep_core.testing synthetic OUT_DIR
+python -m spimprep_core.testing subset SRC_DIR OUT_DIR --tiles-x 1 2 --tiles-y 20 21 --z 800 896
 """
 
 from __future__ import annotations
@@ -40,7 +40,9 @@ def write_stack(path, data: np.ndarray, description: str) -> None:
             )
 
 
-def write_blaze_dataset(out_dir, tiles: dict, stage_xy: dict, spacing_zyx, prefix="synth"):
+def write_blaze_dataset(
+    out_dir, tiles: dict, stage_xy: dict, spacing_zyx, prefix="synth"
+):
     """tiles: {(tx, ty): array (c, z, y, x)}; stage_xy: {(tx, ty): (x, y)} in um.
     tx/ty are two-digit strings."""
     out = Path(out_dir)
@@ -50,10 +52,18 @@ def write_blaze_dataset(out_dir, tiles: dict, stage_xy: dict, spacing_zyx, prefi
     lines = ["3"]
     for (tx, ty), (x, y) in stage_xy.items():
         for c in range(nc):
-            lines.append(f"{blaze_name(prefix, tx, ty, f'{c:02d}')};;({x:.6f}, {y:.6f},{c})")
+            lines.append(
+                f"{blaze_name(prefix, tx, ty, f'{c:02d}')};;({x:.6f}, {y:.6f},{c})"
+            )
     xml = OME_TEMPLATE.format(
-        nx=nx, ny=ny, nz=nz, nc=nc, sx=spacing_zyx[2], sy=spacing_zyx[1],
-        sz=spacing_zyx[0], tileconfig=" \n".join(lines) + " ",
+        nx=nx,
+        ny=ny,
+        nz=nz,
+        nc=nc,
+        sx=spacing_zyx[2],
+        sy=spacing_zyx[1],
+        sz=spacing_zyx[0],
+        tileconfig=" \n".join(lines) + " ",
     )
     for (tx, ty), arr in tiles.items():
         for c in range(nc):
@@ -129,10 +139,14 @@ def make_synthetic_blaze(
     for a, b in product(range(n_tx), range(n_ty)):
         tx, ty = f"{a:02d}", f"{b:02d}"
         y0, x0 = a * step_y, b * step_x
-        data = vol[:, :, y0:y0 + ny, x0:x0 + nx].astype(np.float32) * flat
+        data = vol[:, :, y0 : y0 + ny, x0 : x0 + nx].astype(np.float32) * flat
         tiles[(tx, ty)] = np.clip(data, 0, 65535).astype(np.uint16)
         true_o = np.array([0.0, y0 * sy, x0 * sx])
-        jit = np.array([0.0, *rng.uniform(-jitter_um, jitter_um, 2)]) if (a, b) != (0, 0) else np.zeros(3)
+        jit = (
+            np.array([0.0, *rng.uniform(-jitter_um, jitter_um, 2)])
+            if (a, b) != (0, 0)
+            else np.zeros(3)
+        )
         o = true_o + jit
         # world origin (0, y, x) = (0, -stage_y, stage_x)
         stage[(tx, ty)] = (o[2], -o[1])
@@ -176,8 +190,10 @@ def subset_blaze(src_dir, out_dir, tiles_x, tiles_y, z_range) -> Path:
     def keep_lines(m):
         lines = re.split(r"\s*\n", m.group(1))
         kept = [lines[0]] + [
-            ln for ln in lines[1:]
-            if (mm := re.search(r"Blaze\[(\d+) x (\d+)\]", ln)) and (mm[1], mm[2]) in want
+            ln
+            for ln in lines[1:]
+            if (mm := re.search(r"Blaze\[(\d+) x (\d+)\]", ln))
+            and (mm[1], mm[2]) in want
         ]
         return 'TileConfiguration="' + " \n".join(kept) + ' "'
 

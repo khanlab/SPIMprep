@@ -31,8 +31,14 @@ _W: dict = {}
 
 
 def _init(path, thr, ds, max_shift_px, min_tissue_frac):
-    _W.update(path=path, thr=thr, ds=ds, max_shift_px=max_shift_px,
-              min_tissue_frac=min_tissue_frac, arr=None)
+    _W.update(
+        path=path,
+        thr=thr,
+        ds=ds,
+        max_shift_px=max_shift_px,
+        min_tissue_frac=min_tissue_frac,
+        arr=None,
+    )
 
 
 def _score(p, z, i, j, si, sj, ext):
@@ -41,8 +47,12 @@ def _score(p, z, i, j, si, sj, ext):
     if _W["arr"] is None:
         _W["arr"] = zarr.open_array(_W["path"], mode="r")
     a, ds = _W["arr"], _W["ds"]
-    A = a[i, :, z, si[0]:si[0] + ext[0]:ds, si[1]:si[1] + ext[1]:ds].astype(np.float32)
-    B = a[j, :, z, sj[0]:sj[0] + ext[0]:ds, sj[1]:sj[1] + ext[1]:ds].astype(np.float32)
+    A = a[i, :, z, si[0] : si[0] + ext[0] : ds, si[1] : si[1] + ext[1] : ds].astype(
+        np.float32
+    )
+    B = a[j, :, z, sj[0] : sj[0] + ext[0] : ds, sj[1] : sj[1] + ext[1] : ds].astype(
+        np.float32
+    )
     out = []
     for c in range(A.shape[0]):
         thr = _W["thr"][c]
@@ -99,20 +109,37 @@ def score_channels(zarr_path, layout: TileLayout, cfg: dict, out_json=None) -> d
 
     tasks = []
     for p, (i, j, (lo, hi)) in enumerate(overlaps):
-        si, ei = inorm.world_box_to_index_box(lo, hi, origins[i], spacing, eye[i], (nz, ny, nx))
-        sj, ej = inorm.world_box_to_index_box(lo, hi, origins[j], spacing, eye[j], (nz, ny, nx))
+        si, ei = inorm.world_box_to_index_box(
+            lo, hi, origins[i], spacing, eye[i], (nz, ny, nx)
+        )
+        sj, ej = inorm.world_box_to_index_box(
+            lo, hi, origins[j], spacing, eye[j], (nz, ny, nx)
+        )
         ext = np.minimum(ei - si, ej - sj)
         if np.any(ext[1:] < 16):
             continue
         for z in z_samples:
-            tasks.append((p, int(z), i, j, tuple(int(v) for v in si[1:]),
-                          tuple(int(v) for v in sj[1:]), tuple(int(v) for v in ext[1:])))
+            tasks.append(
+                (
+                    p,
+                    int(z),
+                    i,
+                    j,
+                    tuple(int(v) for v in si[1:]),
+                    tuple(int(v) for v in sj[1:]),
+                    tuple(int(v) for v in ext[1:]),
+                )
+            )
 
     t0 = time.time()
     results = parallel.run_tasks(
-        _score, tasks, n_workers(cfg), initializer=_init,
+        _score,
+        tasks,
+        n_workers(cfg),
+        initializer=_init,
         initargs=(str(zarr_path), thr, ds, max_shift_px, min_tissue_frac),
-        label="channel scoring", n_reports=4,
+        label="channel scoring",
+        n_reports=4,
     )
     log.info("scored %d overlap samples in %.0fs", len(tasks), time.time() - t0)
 
@@ -156,7 +183,9 @@ def score_channels(zarr_path, layout: TileLayout, cfg: dict, out_json=None) -> d
     }
     log.info(
         "registration channel: %s (%d, %s); scores %s",
-        out["selected_name"], sel_idx, out["selection"],
+        out["selected_name"],
+        sel_idx,
+        out["selection"],
         {k: round(v["score"], 3) for k, v in per_channel.items()},
     )
     if out_json:
