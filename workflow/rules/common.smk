@@ -156,6 +156,56 @@ def get_fusion_mem_mb(wildcards, threads):
     return 32000 + 1500 * get_fusion_n_workers(wildcards, threads)
 
 
+# output formats
+def get_output_formats():
+    """Final output formats: any of 'ome_zarr', 'imaris' (config: output_formats)."""
+    formats = config.get("output_formats") or ["ome_zarr"]
+    if isinstance(formats, str):
+        formats = [formats]
+    unknown = set(formats) - {"ome_zarr", "imaris"}
+    if unknown:
+        raise ValueError(
+            f"unknown output_formats: {unknown} (use ome_zarr and/or imaris)"
+        )
+    if "imaris" in formats and is_remote(config["root"]):
+        raise ValueError("output_formats: imaris needs a local (non s3/gcs) root")
+    return formats
+
+
+def fusion_to_work():
+    """With imaris output, multiview-stitcher fusion writes its OME-Zarr to the
+    work dir (node-local scratch); the .ims and (optionally) the final OME-Zarr
+    are then written from it."""
+    return "imaris" in get_output_formats()
+
+
+def acq_has_imaris_output(acq):
+    """.ims output is only produced on the Blaze (multiview-stitcher) path."""
+    return "imaris" in get_output_formats() and "blaze" in acq
+
+
+def get_fused_ome_zarr_work():
+    return _bids(
+        root=work,
+        subject="{subject}",
+        datatype="micr",
+        sample="{sample}",
+        acq="{acq}",
+        desc="fused",
+        suffix="SPIM.ome.zarr",
+    )
+
+
+def get_imaris_channel_colors(wildcards):
+    cmap = config["ome_zarr"]["omero_metadata"]["channels"]["color_mapping"]
+    stains = get_stains(wildcards)
+    # only use colors from the mapping when every stain has one (Imaris
+    # defaults to red/green/blue/... otherwise)
+    if all(s in cmap for s in stains):
+        return [cmap[s] for s in stains]
+    return None
+
+
 def get_stitching_qc_inputs(wildcards):
     """per-step QC outputs and intermediates read by the stitching QC report"""
     desc = get_fusion_input_desc()
@@ -226,7 +276,7 @@ def get_all_targets():
                     subject=samples.loc[i, "subject"],
                     sample=samples.loc[i, "sample"],
                     acq=samples.loc[i, "acq"],
-                    extension=[get_extension_ome_zarr(), "json"],
+                    extension=get_target_extensions(samples.loc[i, "acq"]),
                 ),
             )
         )
@@ -253,6 +303,15 @@ def get_all_targets():
     return targets
 
 
+def get_target_extensions(acq):
+    exts = ["json"]
+    if "ome_zarr" in get_output_formats() or not acq_has_imaris_output(acq):
+        exts.append(get_extension_ome_zarr())
+    if acq_has_imaris_output(acq):
+        exts.append("ims")
+    return exts
+
+
 def get_all_subj_html(wildcards):
     htmls = []
 
@@ -275,6 +334,8 @@ def get_bids_toplevel_targets():
     targets.append(bids_toplevel(root, "samples.tsv"))
     targets.append(bids_toplevel(root, "samples.json"))
     targets.append(bids_toplevel(resampled, "dataset_description.json"))
+    if "imaris" in get_output_formats():
+        targets.append(bids_toplevel(root, ".bidsignore"))
     return targets
 
 
@@ -455,6 +516,8 @@ def get_output_ome_zarr(acq_type):
 
 def get_input_ome_zarr_to_nii(wildcards):
     """input function for ome_zarr_to_nii"""
+    if fusion_to_work() and "blaze" in wildcards.acq:
+        return get_fused_ome_zarr_work().format(**wildcards)
     if is_remote(root):
         if config["use_zipstore"]:
             return bids(
