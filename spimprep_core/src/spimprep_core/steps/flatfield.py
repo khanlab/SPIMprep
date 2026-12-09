@@ -90,17 +90,13 @@ def _gpu_lock(active: bool):
             fcntl.flock(fp, fcntl.LOCK_UN)
 
 
-def fit_channel(zarr_path, channel: int, out_dir, cfg: dict) -> dict:
-    """Fit a BaSiC model for one channel; saves it to out_dir. Returns fit info."""
-    from basicpy import BaSiC
-
+def sample_channel(zarr_path, channel: int, cfg: dict) -> np.ndarray:
+    """Random sample of block-averaged z-planes of one channel (over all tiles)."""
     fcfg = cfg["flatfield"]
     arr = zarr.open_array(str(zarr_path), mode="r")
-    n_tiles, _, n_z, n_y, n_x = arr.shape
+    n_tiles, _, n_z, _, _ = arr.shape
     max_n = int(fcfg.get("max_n_images", 5000))
     prefactor = int(fcfg.get("downsample", 4))
-    device = resolve_device(fcfg.get("device", "auto"))
-
     rng = np.random.default_rng(0)
     idx = [(t, z) for t in range(n_tiles) for z in range(n_z)]
     if len(idx) > max_n:
@@ -119,25 +115,43 @@ def fit_channel(zarr_path, channel: int, out_dir, cfg: dict) -> dict:
         )
     )
     log.info("loaded %s sample in %.1fs", images.shape, time.time() - t0)
+    return images
 
+
+def fit_options(fcfg: dict, sample_shape) -> dict:
     opts = dict(fcfg.get("fitting_opts") or {})
     if opts.get("working_size") == "tile":
-        opts["working_size"] = list(images.shape[1:])
+        opts["working_size"] = list(sample_shape[1:])
     if (
         opts.get("get_darkfield")
         and opts.get("fitting_mode", "approximate") == "approximate"
     ):
         # BaSiCPy 2.0 #175: otherwise the fit stops early with a NaN flatfield
         opts["max_iterations"] = max(
-            int(opts.get("max_iterations", 500)), images.shape[0] + 1000
+            int(opts.get("max_iterations", 500)), sample_shape[0] + 1000
         )
-    log.info("fitting BaSiC (channel %d) on %s, options %s", channel, device, opts)
+    return opts
+
+
+def fit_basic(sample_path, out_dir, device: str, opts: dict) -> dict:
+    """Fit BaSiC on a saved sample (.npy) and save the model to out_dir.
+
+    Module-level so it can run in a spawned process: initialising CUDA (even
+    torch.cuda.is_available()) in the main process would break the fork-based
+    pools that come later, e.g. cupy fusion workers in `spimprep run`.
+    """
+    from basicpy import BaSiC
+
+    images = np.load(sample_path)
+    device = resolve_device(device)
+    opts = dict(opts)
     t0 = time.time()
     with _gpu_lock(device == "cuda"):
         basic = BaSiC(device=device, **opts)
         basic.fit(images)
+        refit = False
         if not np.all(np.isfinite(basic.flatfield)) and opts.get("get_darkfield"):
-            log.warning("non-finite flatfield, refitting without darkfield")
+            refit = True
             opts["get_darkfield"] = False
             basic = BaSiC(device=device, **opts)
             basic.fit(images)
@@ -147,34 +161,79 @@ def fit_channel(zarr_path, channel: int, out_dir, cfg: dict) -> dict:
             torch.cuda.empty_cache()
     if not np.all(np.isfinite(basic.flatfield)):
         raise RuntimeError("BaSiC fit produced a non-finite flatfield")
-    fit_time = time.time() - t0
-    log.info("BaSiC fit done in %.1fs", fit_time)
-
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     basic.save_model(str(out_dir), overwrite=True)
-    info = {
-        "channel": channel,
+    return {
         "device": device,
-        "fit_time_s": fit_time,
-        "n_images": int(images.shape[0]),
-        "fit_image_shape": list(images.shape[1:]),
-        "full_image_shape": [int(n_y), int(n_x)],
-        "prefactor": prefactor,
+        "fit_time_s": time.time() - t0,
         "basic_options": opts,
         "darkfield_fitted": bool(opts.get("get_darkfield")),
+        "refit_without_darkfield": refit,
     }
-    (out_dir / "fit_info.json").write_text(json.dumps(info, indent=2))
-    return info
 
 
 def fit(work, cfg: dict) -> list:
+    """Fit one BaSiC model per channel; returns the fit infos.
+
+    Planes are sampled here (process pool); the fits run one after another in
+    a separate spawned process when they might use CUDA, so this process never
+    initialises it.
+    """
     work = Path(work)
-    arr = zarr.open_array(str(work / "raw.zarr"), mode="r")
-    return [
-        fit_channel(work / "raw.zarr", c, model_dir(work, c), cfg)
-        for c in range(arr.shape[1])
-    ]
+    fcfg = cfg["flatfield"]
+    raw = work / "raw.zarr"
+    arr = zarr.open_array(str(raw), mode="r")
+    n_y, n_x = arr.shape[-2:]
+    prefactor = int(fcfg.get("downsample", 4))
+    device = fcfg.get("device", "auto") or "auto"
+    jobs, metas = [], []
+    for c in range(arr.shape[1]):
+        images = sample_channel(raw, c, cfg)
+        out_dir = model_dir(work, c)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        sample_path = out_dir / "_sample.npy"
+        np.save(sample_path, images)
+        opts = fit_options(fcfg, images.shape)
+        jobs.append((str(sample_path), str(out_dir), device, opts))
+        metas.append((images.shape, out_dir, sample_path))
+        del images
+
+    t0 = time.time()
+    if device in ("auto", "cuda"):
+        log.info("fitting BaSiC (%d channels) in a separate process", len(jobs))
+        with parallel.pool(1, start_method="spawn") as ex:
+            results = list(ex.map(fit_basic, *zip(*jobs)))
+    else:
+        results = [fit_basic(*j) for j in jobs]
+
+    infos = []
+    for c, (res, (shape, out_dir, sample_path)) in enumerate(zip(results, metas)):
+        sample_path.unlink(missing_ok=True)
+        if res["refit_without_darkfield"]:
+            log.warning("channel %d: non-finite flatfield, refit without darkfield", c)
+        log.info(
+            "BaSiC channel %d on %s in %.1fs, options %s",
+            c,
+            res["device"],
+            res["fit_time_s"],
+            res["basic_options"],
+        )
+        info = {
+            "channel": c,
+            "device": res["device"],
+            "fit_time_s": res["fit_time_s"],
+            "n_images": int(shape[0]),
+            "fit_image_shape": list(shape[1:]),
+            "full_image_shape": [int(n_y), int(n_x)],
+            "prefactor": prefactor,
+            "basic_options": res["basic_options"],
+            "darkfield_fitted": res["darkfield_fitted"],
+        }
+        (out_dir / "fit_info.json").write_text(json.dumps(info, indent=2))
+        infos.append(info)
+    log.info("BaSiC fits done in %.1fs", time.time() - t0)
+    return infos
 
 
 # ---------------------------------------------------------------------------

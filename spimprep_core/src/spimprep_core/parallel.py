@@ -33,14 +33,18 @@ def start_method() -> str:
     return "fork" if sys.platform.startswith("linux") else "spawn"
 
 
-def mp_context():
-    return mp.get_context(start_method())
+def mp_context(method: str | None = None):
+    return mp.get_context(method or start_method())
 
 
-def pool(n_workers: int, initializer=None, initargs=()) -> ProcessPoolExecutor:
+def pool(
+    n_workers: int, initializer=None, initargs=(), start_method: str | None = None
+) -> ProcessPoolExecutor:
+    """Process pool; start_method overrides the global one (e.g. "spawn" for
+    work that must not share state with this process, such as CUDA)."""
     return ProcessPoolExecutor(
         max(1, int(n_workers)),
-        mp_context=mp_context(),
+        mp_context=mp_context(start_method),
         initializer=initializer,
         initargs=initargs,
     )
