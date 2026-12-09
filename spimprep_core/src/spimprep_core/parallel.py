@@ -5,16 +5,20 @@ process, so threads do not scale for zarr reads/writes; all heavy steps use
 process pools instead. On Linux the pool forks (workers inherit the parent's
 state). macOS and Windows use spawn, so worker functions must be importable
 module-level functions and per-worker state is passed once through the pool
-initializer (pickled once per worker), never through globals of the caller.
+initializer (pickled once and sent to each worker), never through globals of
+the caller.
 """
 
 from __future__ import annotations
 
 import logging
 import multiprocessing as mp
+import os
+import pickle
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from multiprocessing.reduction import ForkingPickler
 from typing import Any, Callable, Iterable
 
 log = logging.getLogger("spimprep")
@@ -37,16 +41,58 @@ def mp_context(method: str | None = None):
     return mp.get_context(method or start_method())
 
 
+# thread pools of numerical libraries; one thread per worker in pools of
+# several workers (the parallelism comes from the pool)
+_THREAD_VARS = (
+    "OMP_NUM_THREADS",
+    "OPENBLAS_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "VECLIB_MAXIMUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+)
+
+
+def _spawned_worker_init(env: dict, payload: bytes) -> None:
+    """Initializer of spawned/forkserver workers: limit library threads, then
+    unpickle and run the real initializer.
+
+    The env vars must be set before numpy (OpenBLAS) is imported, which
+    happens when the initializer's arguments are unpickled, so those arrive
+    as bytes. Otherwise every worker starts BLAS thread pools sized to the
+    whole machine (fork children don't, they inherit the parent's libraries).
+    """
+    for k, v in env.items():
+        os.environ.setdefault(k, v)
+    initializer, initargs = pickle.loads(payload)
+    if initializer is not None:
+        initializer(*initargs)
+
+
 def pool(
-    n_workers: int, initializer=None, initargs=(), start_method: str | None = None
+    n_workers: int,
+    initializer=None,
+    initargs=(),
+    start_method: str | None = None,
+    worker_threads: int | None = 1,
 ) -> ProcessPoolExecutor:
-    """Process pool; start_method overrides the global one (e.g. "spawn" for
-    work that must not share state with this process, such as CUDA)."""
+    """Process pool.
+
+    start_method overrides the global one (e.g. "spawn" for work that must not
+    share state with this process, such as CUDA). With spawn/forkserver and
+    several workers, numerical libraries in each worker are limited to
+    worker_threads threads (None: no limit) unless the variables are set; the
+    initializer and its arguments are pickled once, not once per worker.
+    """
+    n_workers = max(1, int(n_workers))
+    ctx = mp_context(start_method)
+    if ctx.get_start_method() != "fork":
+        limit = worker_threads if n_workers > 1 else None
+        env = {k: str(limit) for k in _THREAD_VARS} if limit else {}
+        # same pickler multiprocessing itself uses for initargs
+        payload = bytes(ForkingPickler.dumps((initializer, tuple(initargs))))
+        initializer, initargs = _spawned_worker_init, (env, payload)
     return ProcessPoolExecutor(
-        max(1, int(n_workers)),
-        mp_context=mp_context(start_method),
-        initializer=initializer,
-        initargs=initargs,
+        n_workers, mp_context=ctx, initializer=initializer, initargs=tuple(initargs)
     )
 
 

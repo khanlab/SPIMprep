@@ -198,9 +198,10 @@ class MultiviewStitcherBackend(StitchBackend):
             dict(osp["spacing"]),
         )
 
-        state = {"executor": None, "func": None, "batches": []}
+        state = {"executor": None, "func": None, "batches": [], "pool_s": 0.0}
 
         def start_pool(func):
+            tp = time.time()
             if n_workers <= 1:
                 _fusion_pool.init(func, backend)
                 state["executor"] = ThreadPoolExecutor(1)
@@ -214,17 +215,25 @@ class MultiviewStitcherBackend(StitchBackend):
                 )
             list(state["executor"].map(_fusion_pool.noop, range(max(1, n_workers))))
             state["func"] = func
+            state["pool_s"] = time.time() - tp
+            log.info(
+                "fusion pool (%d workers, %s) ready in %.1fs",
+                n_workers,
+                parallel.start_method(),
+                state["pool_s"],
+            )
 
         def batch_func(func, block_ids):
-            tb = time.time()
             if state["executor"] is None:
                 start_pool(func)
+            tb = time.time()
             if dispatch == "per_task" or func is not state["func"]:
                 # pyramid levels (or per-task dispatch): pickle func per task
                 list(state["executor"].map(func, block_ids))
             else:
                 list(state["executor"].map(_fusion_pool.run, block_ids))
-            state["batches"].append((len(block_ids), time.time() - tb))
+            level = 0 if func is state["func"] else 1
+            state["batches"].append((len(block_ids), time.time() - tb, level))
 
         t0 = time.time()
         try:
@@ -258,8 +267,11 @@ class MultiviewStitcherBackend(StitchBackend):
             "n_tiles": tiles.n_tiles,
             "output_shape_czyx": [len(tiles.channels)] + shape,
             "output_chunksize_zyx": [output_chunksize[d] for d in ("z", "y", "x")],
-            "n_blocks": int(sum(n for n, _ in state["batches"])),
+            "n_blocks": int(sum(n for n, _, _ in state["batches"])),
             "seconds": round(elapsed, 1),
+            "pool_start_s": round(state["pool_s"], 1),
+            "level0_s": round(sum(t for _, t, lv in state["batches"] if lv == 0), 1),
+            "pyramid_s": round(sum(t for _, t, lv in state["batches"] if lv), 1),
             "mvox_per_s": round(n_vox / max(elapsed, 1e-9) / 1e6, 2),
         }
         log.info("fusion (%s, %d workers) took %.1fs", backend, n_workers, elapsed)

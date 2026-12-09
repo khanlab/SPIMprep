@@ -159,3 +159,31 @@ def test_compare_streaming_matches_numpy(tmp_path):
                 np.percentile(d, 99, method="lower") / rng_
             )
             assert ch["frac_identical"] == pytest.approx((d == 0).mean())
+
+
+def _worker_env():
+    import numpy  # noqa: F401  (imported after the limits are set)
+
+    return os.environ.get("OPENBLAS_NUM_THREADS"), _INIT_SEEN
+
+
+_INIT_SEEN = None
+
+
+def _record_init(value):
+    global _INIT_SEEN
+    _INIT_SEEN = value
+
+
+def test_spawn_pool_limits_threads_and_runs_initializer(monkeypatch):
+    from spimprep_core import parallel
+
+    monkeypatch.delenv("OPENBLAS_NUM_THREADS", raising=False)
+    with parallel.pool(
+        2, initializer=_record_init, initargs=(42,), start_method="spawn"
+    ) as ex:
+        res = [ex.submit(_worker_env).result() for _ in range(2)]
+    assert res == [("1", 42)] * 2
+    # a single-worker pool is not limited (e.g. the BaSiC fit on CPU)
+    with parallel.pool(1, start_method="spawn") as ex:
+        assert ex.submit(_worker_env).result()[0] is None
