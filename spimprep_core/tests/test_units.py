@@ -106,3 +106,56 @@ def test_solve_gains_recovers_known_gains():
     g, _, w = normalize.solve_gains_robust(n, pairs, r)
     assert np.abs(g - g_true).max() < 0.05
     assert w[5] < 0.5 * np.median(w)
+
+
+def _write_ome(path, data, origin, chunks=(1, 1, 4, 16, 16)):
+    import zarr
+
+    g = zarr.open_group(str(path), mode="w", zarr_format=2)
+    g.create_array("0", data=data, chunks=chunks)
+    g.attrs["multiscales"] = [
+        {
+            "datasets": [
+                {
+                    "path": "0",
+                    "coordinateTransformations": [
+                        {"type": "scale", "scale": [1, 1, 4.0, 1.5, 1.5]},
+                        {"type": "translation", "translation": [0, 0, *origin]},
+                    ],
+                }
+            ]
+        }
+    ]
+
+
+def test_compare_streaming_matches_numpy(tmp_path):
+    from spimprep_core.compare import compare_ome_zarr
+
+    rng = np.random.default_rng(0)
+    a = rng.integers(0, 3000, (1, 2, 21, 40, 33), dtype=np.uint16)
+    b = a.copy()
+    b[..., ::3, :, :] += rng.integers(0, 50, b[..., ::3, :, :].shape, dtype=np.uint16)
+    # b starts 2 planes / 3 rows later: compare a[2:, 3:] with b[:-2, :-3]
+    _write_ome(tmp_path / "a.zarr", a, (0.0, 0.0, 0.0))
+    _write_ome(tmp_path / "b.zarr", b[:, :, :-2, :-3], (8.0, 4.5, 0.0))
+    a_c = a[0, :, 2:, 3:].astype(np.float64)
+    b_c = b[0, :, :-2, :-3].astype(np.float64)
+    # 0: one plane and one row per block; 512: everything in one block
+    for slab_mb in (0, 512):
+        res = compare_ome_zarr(
+            tmp_path / "a.zarr", tmp_path / "b.zarr", slab_mb=slab_mb
+        )
+        assert res["voxel_offset_b_in_a"] == [2, 3, 0]
+        assert res["common_shape"] == [2, 19, 37, 33]
+        for c, ch in enumerate(res["channels"]):
+            x, y = a_c[c].ravel(), b_c[c].ravel()
+            d = np.abs(x - y)
+            rng_ = np.percentile(np.concatenate([x, y]), 99.9, method="lower") - min(
+                x.min(), y.min()
+            )
+            assert ch["ncc"] == pytest.approx(np.corrcoef(x, y)[0, 1], abs=1e-9)
+            assert ch["mean_abs_diff_rel"] == pytest.approx(d.mean() / rng_)
+            assert ch["p99_abs_diff_rel"] == pytest.approx(
+                np.percentile(d, 99, method="lower") / rng_
+            )
+            assert ch["frac_identical"] == pytest.approx((d == 0).mean())
