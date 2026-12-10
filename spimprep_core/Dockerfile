@@ -28,13 +28,15 @@ RUN uv venv /opt/spimprep \
         > /etc/ld.so.conf.d/spimprep-cuda.conf \
  && ldconfig
 
+ARG VERSION=0.0.0
+ARG REVISION=unknown
+# the build context has no .git, so hatch-vcs gets the version from here
 COPY . /tmp/spimprep_core
-RUN uv pip install --no-deps /tmp/spimprep_core \
+RUN SETUPTOOLS_SCM_PRETEND_VERSION_FOR_SPIMPREP_CORE=${VERSION} \
+    uv pip install --no-deps /tmp/spimprep_core \
  && rm -rf /tmp/spimprep_core \
  && spimprep --version
 
-ARG VERSION=dev
-ARG REVISION=unknown
 # recorded in the provenance of every output (spimprep_core.provenance)
 ENV SPIMPREP_GIT_COMMIT=${REVISION}
 LABEL org.opencontainers.image.title="spimprep-core" \

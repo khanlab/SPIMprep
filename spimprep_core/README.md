@@ -82,8 +82,9 @@ apptainer run --nv -B /data spimprep-core-0.1.0.sif \
 ```
 
 Without Docker, build the Apptainer image from `deploy/apptainer.def` (see the
-comments there). Release steps are in [RELEASING.md](RELEASING.md), changes
-in [CHANGELOG.md](CHANGELOG.md).
+comments there). Release notes are on the
+[releases page](https://github.com/khanlab/SPIMprep/releases) (`spimprep-core-v*`);
+release steps are in [RELEASING.md](RELEASING.md).
 
 ## Use
 

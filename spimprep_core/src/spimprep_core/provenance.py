@@ -102,9 +102,12 @@ def git_commit() -> str | None:
 
 
 def version_string() -> str:
-    """'0.1.0' or '0.1.0+g1234abcd' (with the commit, when known)."""
+    """'0.1.0', or '0.1.0+g1234abcd' when the commit is known and the version
+    does not already name one (dev builds: '0.1.1.dev3+g1234abc')."""
     commit = git_commit()
-    return f"{__version__}+g{commit[:8]}" if commit else __version__
+    if commit and "+" not in __version__:
+        return f"{__version__}+g{commit[:8]}"
+    return __version__
 
 
 def package_versions() -> dict:

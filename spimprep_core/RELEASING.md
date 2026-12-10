@@ -1,40 +1,52 @@
 # Releasing spimprep-core
 
-The version lives in `src/spimprep_core/__init__.py` (`__version__`);
-`pyproject.toml` reads it from there. Tags are `spimprep-core-v<version>`, so
-they do not clash with the Snakemake pipeline's tags.
+Releases work as in khanlab/snakebids: a workflow you start by hand publishes
+the release that release-drafter has drafted, and the version comes from the
+git tag.
+
+- **Version:** [hatch-vcs](https://github.com/ofek/hatch-vcs) takes it from
+  the newest `spimprep-core-v<version>` tag (the repository's other tags belong
+  to the Snakemake pipeline). Nothing in the source holds a version number.
+  Builds between releases get versions like `0.1.1.dev3+g1234abc`.
+- **Release notes:** release-drafter collects the merged PRs that change
+  `spimprep_core/` (`.github/release-drafter-spimprep-core.yml`). The PR
+  labels set the next version: `enhancement` or `breaking` bump the minor
+  version, anything else the patch version. Add `skip_changelog` to leave a PR
+  out of the notes.
 
 ## Steps
 
-1. Update the lock files if dependencies changed (see below), and run the tests.
-2. In `CHANGELOG.md`, give the version's section its date
-   (`## [0.1.0] - 2026-12-15`). Set `__version__` to the same version.
-3. Merge to `main`, then tag that commit and push the tag:
-
-   ```
-   git tag spimprep-core-v0.1.0
-   git push origin spimprep-core-v0.1.0
-   ```
-
-4. The `spimprep-core release` workflow then:
-   - checks that the tag, `__version__` and a `CHANGELOG.md` section agree;
-   - builds the wheel and sdist;
+1. If dependencies changed, update the lock files (see below) and run the tests.
+2. On GitHub: Actions → **spimprep-core release** → Run workflow, on `main`.
+   Leave *version* empty to use the version from the PR labels, or enter one
+   (e.g. `0.1.0` for the first release).
+3. The workflow then:
+   - publishes the release with tag `spimprep-core-v<version>`;
+   - builds the wheel and sdist, checks their version, attaches them and the
+     lock files to the release, and uploads them to PyPI;
    - builds the container and pushes `ghcr.io/khanlab/spimprep-core:<version>`
-     and `:latest`;
-   - creates the GitHub release with the changelog section, the wheel, the
-     sdist and the lock files;
-   - uploads to PyPI only if the repository variable `PYPI_PUBLISH` is
-     `true`. That needs a PyPI project with this repository and workflow
-     (`spimprep_core_release.yml`, environment `pypi`) as a trusted publisher.
-5. On the cluster, make the Apptainer image from the pushed container:
+     and `:latest`.
+4. On the cluster, make the Apptainer image from the pushed container:
 
    ```
    apptainer build spimprep-core-0.1.0.sif docker://ghcr.io/khanlab/spimprep-core:0.1.0
    ```
 
-   or build it without Docker from the def file (see `deploy/apptainer.def`).
-6. Set `__version__` to the next development version (e.g. `0.2.0.dev0`) and
-   start its changelog section (`## [0.2.0] - unreleased`).
+   or build it without Docker from `deploy/apptainer.def` (see the comments
+   there).
+
+If a job after the release fails (PyPI, container), fix the cause and re-run
+the failed jobs. Delete the release and its tag only if the release itself
+must change.
+
+## One-time setup
+
+- PyPI: a (pending) trusted publisher for project `spimprep-core`, owner
+  `khanlab`, repository `SPIMprep`, workflow `spimprep_core_release.yml`,
+  environment `pypi`.
+- GitHub: an environment named `pypi` (Settings → Environments).
+- After the first container push, make the `spimprep-core` package public
+  (organisation → Packages → spimprep-core → Package settings).
 
 ## Lock files
 
@@ -65,4 +77,4 @@ uv pip compile pyproject.toml --universal --python-version 3.12 \
 To move to a newer GPU stack, change `deploy/constraints-gpu.txt` (keep it to
 CUDA 12.x until the cluster driver is ≥ 580), rebuild the image and run the
 GPU smoke test (subset run, compared with the previous output) on a GPU node
-before tagging.
+before releasing.

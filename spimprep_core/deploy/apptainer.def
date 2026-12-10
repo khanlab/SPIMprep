@@ -1,6 +1,7 @@
 # Apptainer image without Docker: the same steps as ../Dockerfile.
 # Build from the spimprep_core folder (paths in %files are relative to it):
 #   cd spimprep_core && apptainer build \
+#     --build-arg VERSION=$(uvx --from hatchling --with hatch-vcs hatchling version) \
 #     --build-arg REVISION=$(git rev-parse HEAD) spimprep-core.sif deploy/apptainer.def
 # Run (--nv passes the host's NVIDIA driver through):
 #   apptainer run --nv spimprep-core.sif run /data/blaze /data/out.ims --channels ...
@@ -8,6 +9,7 @@ Bootstrap: docker
 From: python:3.12-slim-bookworm
 
 %arguments
+    VERSION=0.0.0
     REVISION=unknown
 
 %files
@@ -38,7 +40,9 @@ From: python:3.12-slim-bookworm
     ls -d /opt/spimprep/lib/python3.12/site-packages/nvidia/*/lib \
         > /etc/ld.so.conf.d/spimprep-cuda.conf
     ldconfig
-    uv pip install --no-deps /opt/spimprep-src
+    # no .git in the image: hatch-vcs takes the version from here
+    SETUPTOOLS_SCM_PRETEND_VERSION_FOR_SPIMPREP_CORE={{ VERSION }} \
+        uv pip install --no-deps /opt/spimprep-src
     pip uninstall -y uv
     rm -rf /opt/spimprep-src "$TMPDIR"
     /opt/spimprep/bin/spimprep --version

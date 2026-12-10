@@ -1,58 +1,96 @@
 ---
-# Releases of spimprep-core (see spimprep_core/RELEASING.md).
-# A tag spimprep-core-v<version> builds the wheel and sdist, creates the GitHub
-# release (notes from CHANGELOG.md) and pushes the container image to
-# ghcr.io/khanlab/spimprep-core:<version>. PyPI upload runs only when the
-# repository variable PYPI_PUBLISH is "true" (trusted publishing).
-# Pull requests that touch the container files build the image without pushing.
+# Release spimprep-core (the standalone package in spimprep_core/), as in
+# khanlab/snakebids: run this workflow by hand (Actions > spimprep-core release
+# > Run workflow) on main. It
+#   1. publishes the release drafted from the merged PRs that touch
+#      spimprep_core/ (.github/release-drafter-spimprep-core.yml), with tag
+#      spimprep-core-v<version>; the version comes from the PR labels
+#      (enhancement/breaking: minor, otherwise patch) unless given as input;
+#   2. builds the wheel and sdist (hatch-vcs takes the version from the tag),
+#      attaches them to the release and uploads them to PyPI (trusted
+#      publishing, environment "pypi");
+#   3. builds the container and pushes ghcr.io/khanlab/spimprep-core:<version>
+#      and :latest.
+# Pull requests that touch the container files only build the image (no push).
 name: spimprep-core release
 on:
-  push:
-    tags:
-      - "spimprep-core-v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version, e.g. 0.1.0 (default: from the PR labels)"
+        required: false
+      comments:
+        description: "Comments"
+        required: false
   pull_request:
     paths:
       - "spimprep_core/Dockerfile"
       - "spimprep_core/deploy/**"
+      - "spimprep_core/pyproject.toml"
       - ".github/workflows/spimprep_core_release.yml"
-  workflow_dispatch:
 
 env:
   IMAGE: ghcr.io/khanlab/spimprep-core
 
 jobs:
-  dist:
+  release:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
     outputs:
       version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.publish.outputs.tag_name }}
+    steps:
+      - name: Print author
+        run: |
+          echo "Author: ${{ github.triggering_actor }}"
+          echo "Comments: ${{ github.event.inputs.comments }}"
+
+      - name: Publish the release (creates the tag)
+        id: publish
+        uses: release-drafter/release-drafter@v6
+        with:
+          config-name: release-drafter-spimprep-core.yml
+          commitish: ${{ github.ref_name }}
+          version: ${{ github.event.inputs.version }}
+          publish: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Version from the tag
+        id: version
+        shell: bash
+        run: |
+          tag="${{ steps.publish.outputs.tag_name }}"
+          [[ "$tag" == spimprep-core-v* ]] || { echo "::error::unexpected tag '$tag'"; exit 1; }
+          echo "version=${tag#spimprep-core-v}" >> "$GITHUB_OUTPUT"
+          echo "released $tag"
+
+  dist:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release.outputs.tag }}
+          fetch-depth: 0 # hatch-vcs needs the tags
 
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: "3.12"
 
-      - name: Version
-        id: version
-        shell: bash
-        run: |
-          version=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' spimprep_core/src/spimprep_core/__init__.py)
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          if [[ "$GITHUB_REF" == refs/tags/spimprep-core-v* ]]; then
-            tag=${GITHUB_REF#refs/tags/spimprep-core-v}
-            if [[ "$tag" != "$version" ]]; then
-              echo "::error::tag $tag does not match __version__ $version"; exit 1
-            fi
-            grep -q "^## \[$version\]" spimprep_core/CHANGELOG.md \
-              || { echo "::error::no CHANGELOG.md section for $version"; exit 1; }
-          fi
-
       - name: Build wheel and sdist
         run: uv build spimprep_core --out-dir dist
 
-      - name: Check the wheel installs
+      - name: Check the version and that the wheel installs
         shell: bash
         run: |
+          ls dist
+          test -f "dist/spimprep_core-${{ needs.release.outputs.version }}-py3-none-any.whl"
           uv venv /tmp/venv
           uv pip install --python /tmp/venv/bin/python \
             --index-strategy unsafe-best-match \
@@ -60,101 +98,22 @@ jobs:
             dist/*.whl
           /tmp/venv/bin/spimprep --version
 
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "${{ needs.release.outputs.tag }}" dist/* \
+            spimprep_core/deploy/requirements-gpu-linux.txt \
+            spimprep_core/deploy/requirements-cpu.txt
+
       - uses: actions/upload-artifact@v4
         with:
           name: dist
           path: dist/
 
-  container:
-    runs-on: ubuntu-latest
-    needs: dist
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - name: Free disk space (the CUDA wheels need several GB)
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-            /opt/hostedtoolcache/CodeQL
-          df -h /
-
-      - uses: actions/checkout@v4
-
-      - uses: docker/setup-buildx-action@v3
-
-      - name: Log in to ghcr.io
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build (and push on a tag)
-        uses: docker/build-push-action@v6
-        with:
-          context: spimprep_core
-          push: ${{ startsWith(github.ref, 'refs/tags/') }}
-          load: ${{ !startsWith(github.ref, 'refs/tags/') }}
-          build-args: |
-            VERSION=${{ needs.dist.outputs.version }}
-            REVISION=${{ github.sha }}
-          tags: |
-            ${{ env.IMAGE }}:${{ needs.dist.outputs.version }}
-            ${{ env.IMAGE }}:latest
-
-      - name: Smoke test (CPU)
-        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
-        run: |
-          docker run --rm ${{ env.IMAGE }}:${{ needs.dist.outputs.version }} --version
-          docker run --rm --entrypoint python ${{ env.IMAGE }}:${{ needs.dist.outputs.version }} \
-            -c "import torch, cupy, spimprep_core.provenance as p; print(torch.__version__, cupy.__version__, p.git_commit())"
-
-  release:
-    if: startsWith(github.ref, 'refs/tags/')
-    runs-on: ubuntu-latest
-    needs: [dist, container]
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: dist
-          path: dist/
-
-      - name: Release notes from CHANGELOG.md
-        shell: bash
-        run: |
-          v=${{ needs.dist.outputs.version }}
-          awk -v v="$v" '
-            $0 ~ "^## \\[" v "\\]" {on=1; next}
-            on && /^## \[/ {exit}
-            on {print}
-          ' spimprep_core/CHANGELOG.md > notes.md
-          {
-            echo
-            echo "Container: \`docker pull ${IMAGE}:$v\` or"
-            echo "\`apptainer build spimprep-core-$v.sif docker://${IMAGE}:$v\`"
-          } >> notes.md
-          cat notes.md
-
-      - name: Create the GitHub release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "$GITHUB_REF_NAME" \
-            --title "spimprep-core ${{ needs.dist.outputs.version }}" \
-            --notes-file notes.md \
-            dist/* \
-            spimprep_core/deploy/requirements-gpu-linux.txt \
-            spimprep_core/deploy/requirements-cpu.txt
-
   pypi:
-    if: startsWith(github.ref, 'refs/tags/') && vars.PYPI_PUBLISH == 'true'
+    needs: dist
     runs-on: ubuntu-latest
-    needs: [dist, release]
     environment: pypi
     permissions:
       id-token: write
@@ -165,3 +124,55 @@ jobs:
           path: dist/
 
       - uses: pypa/gh-action-pypi-publish@release/v1
+
+  container:
+    needs: release
+    # on pull requests (release skipped): build only, as a check
+    if: ${{ !cancelled() && (needs.release.result == 'success' || github.event_name == 'pull_request') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      PUSH: ${{ github.event_name == 'workflow_dispatch' }}
+      VERSION: ${{ needs.release.outputs.version || '0.0.0' }}
+    steps:
+      - name: Free disk space (the CUDA wheels need several GB)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release.outputs.tag || github.sha }}
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to ghcr.io
+        if: env.PUSH == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build (and push on a release)
+        uses: docker/build-push-action@v6
+        with:
+          context: spimprep_core
+          push: ${{ env.PUSH == 'true' }}
+          load: ${{ env.PUSH != 'true' }}
+          build-args: |
+            VERSION=${{ env.VERSION }}
+            REVISION=${{ github.sha }}
+          tags: |
+            ${{ env.IMAGE }}:${{ env.VERSION }}
+            ${{ env.IMAGE }}:latest
+
+      - name: Smoke test (CPU)
+        if: env.PUSH != 'true'
+        run: |
+          docker run --rm ${{ env.IMAGE }}:${{ env.VERSION }} --version
+          docker run --rm --entrypoint python ${{ env.IMAGE }}:${{ env.VERSION }} \
+            -c "import torch, cupy, spimprep_core.provenance as p; print(torch.__version__, cupy.__version__, p.version_string())"
