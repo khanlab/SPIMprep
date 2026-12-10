@@ -34,6 +34,9 @@ FLAG_KEYS = {
     "fusion_workers": "fusion.n_workers",
     "chunk": "fusion.output_chunksize",
     "orientation": "ome_zarr.xyz_orientation",
+    "ims_workers": "imaris.n_workers",
+    "slab_z": "imaris.slab_z",
+    "staging_dir": "imaris.staging_dir",
 }
 
 
@@ -129,17 +132,50 @@ def _fuse_opts(p):
     g.add_argument("--orientation", help="xyz_orientation attribute (default RPI)")
 
 
+def _output_opts(p):
+    g = p.add_argument_group("output")
+    g.add_argument(
+        "--format",
+        dest="formats",
+        action="append",
+        choices=["ome_zarr", "imaris"],
+        help="output format (repeatable; default: from the output suffix, "
+        ".ome.zarr or .ims). With both, OUTPUT without its suffix gets both",
+    )
+    _imaris_opts(p, g)
+
+
+def _imaris_opts(p, g=None):
+    g = g or p.add_argument_group("imaris")
+    g.add_argument(
+        "--ims-workers",
+        type=int,
+        help="processes writing the .ims (default: all cores)",
+    )
+    g.add_argument(
+        "--slab-z",
+        type=int,
+        help=".ims: z-planes per pass, multiple of 64 (memory ~ slab_z * Y * X * 2 B)",
+    )
+    g.add_argument(
+        "--staging-dir",
+        metavar="DIR",
+        help=".ims: write here first (local disk), then copy; 'work' = WORK/ims_staging",
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="spimprep",
-        description="Blaze lightsheet tiles -> flatfield-corrected, stitched OME-Zarr",
+        description="Blaze lightsheet tiles -> flatfield-corrected, stitched "
+        "OME-Zarr and/or Imaris (.ims)",
     )
     ap.add_argument("--version", action="version", version=f"spimprep {__version__}")
     sub = ap.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
     p = sub.add_parser("run", help="whole pipeline: import, flatfield, register, fuse")
     p.add_argument("input", help="folder with the Blaze OME-TIFF files")
-    p.add_argument("output", help="output OME-Zarr (e.g. sample.ome.zarr)")
+    p.add_argument("output", help="output: sample.ome.zarr and/or sample.ims")
     p.add_argument("--work", help="work directory (default: <output>_work)")
     p.add_argument("--no-flatfield", action="store_true")
     p.add_argument(
@@ -147,7 +183,14 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="delete the intermediate tile zarrs at the end",
     )
-    for f in (_import_opts, _flatfield_opts, _register_opts, _fuse_opts, _common):
+    for f in (
+        _import_opts,
+        _flatfield_opts,
+        _register_opts,
+        _fuse_opts,
+        _output_opts,
+        _common,
+    ):
         f(p)
 
     p = sub.add_parser("import", help="Blaze OME-TIFFs -> WORK/raw.zarr + layout.json")
@@ -169,10 +212,29 @@ def build_parser() -> argparse.ArgumentParser:
     _register_opts(p)
     _common(p)
 
-    p = sub.add_parser("fuse", help="fuse registered tiles into a multiscale OME-Zarr")
+    p = sub.add_parser(
+        "fuse", help="fuse registered tiles into a multiscale OME-Zarr and/or .ims"
+    )
     p.add_argument("work")
-    p.add_argument("output")
+    p.add_argument("output", help="sample.ome.zarr and/or sample.ims")
     _fuse_opts(p)
+    _output_opts(p)
+    _common(p)
+
+    p = sub.add_parser("convert", help="OME-Zarr ([t,]c,z,y,x uint16) -> Imaris .ims")
+    p.add_argument("input", help="input OME-Zarr")
+    p.add_argument("output", help="output .ims")
+    p.add_argument("--level", type=int, default=0, help="OME-Zarr level to convert")
+    p.add_argument(
+        "--channel-names", nargs="+", help="default: the OME-Zarr's omero labels"
+    )
+    p.add_argument(
+        "--channel-colors",
+        nargs="+",
+        metavar="RRGGBB",
+        help="hex colours (default: red, green, blue, ...)",
+    )
+    _imaris_opts(p)
     _common(p)
 
     p = sub.add_parser("config", help="print the resolved configuration (YAML)")
@@ -202,7 +264,7 @@ def resolve_config(args) -> dict:
         k, v = config_mod.parse_set(expr)
         overrides[k] = v
     work = getattr(args, "work", None)
-    if args.command in ("import", "run"):
+    if args.command in ("import", "run", "convert"):
         work = None  # a fresh import starts from the defaults
     return config_mod.load(work=work, config_files=args.config, overrides=overrides)
 
@@ -232,7 +294,12 @@ def main(argv=None) -> int:
         sys.stdout.write(yaml.safe_dump(cfg, sort_keys=False))
     elif args.command == "run":
         pipeline.run_all(
-            args.input, args.output, cfg, work=args.work, clean_work=args.clean_work
+            args.input,
+            args.output,
+            cfg,
+            work=args.work,
+            clean_work=args.clean_work,
+            formats=args.formats,
         )
     elif args.command == "import":
         pipeline.run_import(args.input, args.work, cfg)
@@ -243,7 +310,16 @@ def main(argv=None) -> int:
     elif args.command == "register":
         pipeline.run_register(args.work, cfg)
     elif args.command == "fuse":
-        pipeline.run_fuse(args.work, args.output, cfg)
+        pipeline.run_fuse(args.work, args.output, cfg, formats=args.formats)
+    elif args.command == "convert":
+        pipeline.run_convert(
+            args.input,
+            args.output,
+            cfg,
+            channels=args.channel_names,
+            colors=args.channel_colors,
+            level=args.level,
+        )
     return 0
 
 

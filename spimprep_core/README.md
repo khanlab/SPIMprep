@@ -2,7 +2,7 @@
 
 Standalone SPIMprep: turns a tiled UltraMicroscope Blaze acquisition (one
 OME-TIFF z-stack per tile and channel) into a flatfield-corrected, stitched,
-multiscale OME-Zarr on a single computer. It needs no Snakemake, cluster or
+multiscale OME-Zarr and/or Imaris (`.ims`) file on a single computer. It needs no Snakemake, cluster or
 cloud storage, and runs on Linux, macOS and Windows.
 
 It uses the same methods as the Snakemake pipeline in this repository:
@@ -15,6 +15,9 @@ It uses the same methods as the Snakemake pipeline in this repository:
    - per-tile intensity gains from the registered overlaps.
 4. **fuse**: chunked fusion into an OME-Zarr (NGFF 0.4) with a resolution
    pyramid, omero channel labels/colours and `xyz_orientation`.
+5. **Imaris** (optional): the fused OME-Zarr is written to an `.ims` file with
+   the layout of ImarisConvert 11 (chunks, gzip level, 2×2×2 mean pyramid,
+   histograms, metadata, thumbnail).
 
 ## Install
 
@@ -53,13 +56,26 @@ Run the whole pipeline:
 spimprep run /path/to/blaze_folder sample.ome.zarr --channels Abeta PI Lectin
 ```
 
+For an Imaris file give an `.ims` output; for both, add `--format` twice
+(`sample` then gets both suffixes):
+
+```
+spimprep run /path/to/blaze_folder sample.ims --channels Abeta PI Lectin
+spimprep run /path/to/blaze_folder sample --format ome_zarr --format imaris --channels Abeta PI Lectin
+```
+
+With Imaris output only, the fused OME-Zarr is written to the work directory
+(`WORK/fused.ome.zarr`) and deleted once the `.ims` is written.
+An existing OME-Zarr (`[t,]c,z,y,x`, uint16) can be converted with
+`spimprep convert sample.ome.zarr sample.ims`.
+
 Or run it step by step. The steps share a work directory:
 
 ```
 spimprep import    /path/to/blaze_folder work --channels Abeta PI Lectin
 spimprep flatfield work
 spimprep register  work
-spimprep fuse      work sample.ome.zarr
+spimprep fuse      work sample.ome.zarr   # or sample.ims, or --format ...
 ```
 
 Useful options (see `spimprep <command> --help`):
@@ -74,6 +90,9 @@ Useful options (see `spimprep <command> --help`):
 | `--binning N` | registration binning (default 4) |
 | `--no-gains` | no per-tile intensity equalisation |
 | `--fusion-backend numpy\|cupy` | fusion on CPU or GPU (default: GPU if usable) |
+| `--format ome_zarr\|imaris` | output format(s), repeatable (default: from the output suffix) |
+| `--slab-z N` | `.ims`: z-planes per pass (memory ≈ N × Y × X × 2 bytes; default: the zarr chunk) |
+| `--staging-dir DIR\|work` | `.ims`: write to local disk first, then copy (for outputs on network drives) |
 | `--config FILE` | YAML settings file |
 | `--set key=value` | any setting, e.g. `--set fusion.output_chunksize={z: 128, y: 256, x: 256}` |
 
@@ -95,6 +114,7 @@ in this order, later ones winning:
 | `flatcorr.zarr` | corrected tiles (the registration/fusion input) |
 | `affines.npz` | registration affine per tile (`tile_<i>`, 4×4, world zyx in µm) |
 | `tilegains.npz` | per-tile intensity gains |
+| `fused.ome.zarr` | fused image when only `.ims` output was asked for (deleted at the end) |
 | `qc/` | `channelscores.json`, `registration.json`, `tilegains.json`, `fusionstats.json` |
 
 `--clean-work` (with `run`) deletes the two tile zarrs at the end.
@@ -137,7 +157,7 @@ with `--set registration.backend=name`.
 
 - Blaze per-plane files (`..._xyz-Table Z####.ome.tif`).
 - Single-tile acquisitions.
-- Imaris input/output.
+- Imaris input.
 - The HTML stitching QC report of the Snakemake pipeline (the QC JSONs are
   written).
 

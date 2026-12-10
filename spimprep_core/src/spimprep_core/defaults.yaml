@@ -75,3 +75,14 @@ ome_zarr:
       PI: FFFFFF
       AlphaSynuclein: 00FF00
     window: {min: 0, max: 65535, start: 0, end: 65535}
+
+# Imaris (.ims) output: `--format imaris` or an output path ending in .ims
+imaris:
+  n_workers: auto # processes reading + compressing the full-resolution level
+  n_threads: auto # threads for the lower resolution levels
+  slab_z: auto # z-planes per pass (multiple of 64; auto: the zarr chunk z size);
+  # memory ~ slab_z * Y * X * 2 bytes
+  # write the .ims here first, then copy it to the output in one sequential pass
+  # (faster when the output is on a network filesystem): null (write in place),
+  # "work" (WORK/ims_staging) or a folder
+  staging_dir: null

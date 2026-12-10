@@ -11,6 +11,13 @@ WORK/
   tilegains.npz          per-tile intensity gains
   qc/                    channelscores.json, registration.json, tilegains.json,
                          fusionstats.json
+  fused.ome.zarr         fused image, when only Imaris output was asked for
+                         (deleted once the .ims is written)
+  ims_staging/           .ims being written (imaris.staging_dir: work)
+
+Outputs: OME-Zarr and/or Imaris (.ims). The formats come from ``formats`` or, if
+not given, from the output path's suffix (.ome.zarr / .zarr or .ims); with both,
+the output path (without suffix) gets both suffixes.
 """
 
 from __future__ import annotations
@@ -22,6 +29,9 @@ from pathlib import Path
 
 from . import config as config_mod
 from . import parallel
+from .config import n_workers
+from .io import imaris
+from .layout import TileLayout
 from .steps import flatfield as flatfield_step
 from .steps.fuse import fuse as fuse_step
 from .steps.import_tiles import import_tiles
@@ -56,22 +66,138 @@ def run_register(work, cfg: dict):
     return register_step(work, cfg)
 
 
-def run_fuse(work, out_path, cfg: dict):
+FORMATS = ("ome_zarr", "imaris")
+_SUFFIXES = {".ome.zarr": "ome_zarr", ".zarr": "ome_zarr", ".ims": "imaris"}
+FUSED_WORK_ZARR = "fused.ome.zarr"
+
+
+def _split_suffix(path) -> tuple[Path, str | None]:
+    """'a/b.ome.zarr' -> (Path('a/b'), '.ome.zarr'); unknown suffix -> None."""
+    p = Path(path)
+    low = p.name.lower()
+    for suffix in _SUFFIXES:
+        if low.endswith(suffix):
+            return p.with_name(p.name[: -len(suffix)]), p.name[-len(suffix) :]
+    return p, None
+
+
+def output_paths(out_path, formats=None) -> dict:
+    """Output path per format, e.g. {"ome_zarr": a.ome.zarr, "imaris": a.ims}.
+
+    Without formats, the format follows the suffix (none: OME-Zarr, adding
+    .ome.zarr). With formats, a path with that format's suffix is kept as given
+    and the other formats get theirs.
+    """
+    stem, suffix = _split_suffix(out_path)
+    if not formats:
+        fmt = _SUFFIXES[suffix.lower()] if suffix else "ome_zarr"
+        return {
+            fmt: Path(out_path) if suffix else stem.with_name(stem.name + ".ome.zarr")
+        }
+    unknown = set(formats) - set(FORMATS)
+    if unknown:
+        raise ValueError(f"unknown output format(s) {sorted(unknown)}; use {FORMATS}")
+    out = {}
+    for fmt in FORMATS:
+        if fmt not in formats:
+            continue
+        if suffix and _SUFFIXES[suffix.lower()] == fmt:
+            out[fmt] = Path(out_path)
+        else:
+            out[fmt] = stem.with_name(
+                stem.name + (".ome.zarr" if fmt == "ome_zarr" else ".ims")
+            )
+    return out
+
+
+def _auto(v):
+    return None if v in (None, "auto", 0) else int(v)
+
+
+def imaris_kwargs(cfg: dict, work=None) -> dict:
+    """zarr_to_ims options from the config (imaris section, channel colours)."""
+    icfg = cfg.get("imaris") or {}
+    staging = icfg.get("staging_dir")
+    if staging == "work":
+        staging = Path(work) / "ims_staging" if work is not None else None
+    return dict(
+        n_workers=_auto(icfg.get("n_workers")) or n_workers(cfg),
+        n_threads=_auto(icfg.get("n_threads")) or n_workers(cfg),
+        slab_z=_auto(icfg.get("slab_z")),
+        staging_dir=staging,
+    )
+
+
+def imaris_channel_colors(channels: list, cfg: dict):
+    """Colours from ome_zarr.omero.color_mapping, only when every channel has
+    one (as the Snakemake pipeline; Imaris defaults to red/green/blue/...)."""
+    cmap = ((cfg.get("ome_zarr") or {}).get("omero") or {}).get("color_mapping") or {}
+    if channels and all(c in cmap for c in channels):
+        return [str(cmap[c]) for c in channels]
+    return None
+
+
+def write_imaris(zarr_path, ims_path, cfg: dict, channels=None, work=None):
+    return imaris.zarr_to_ims(
+        zarr_path,
+        ims_path,
+        channel_names=channels,
+        channel_colors=imaris_channel_colors(channels or [], cfg),
+        image_name=_split_suffix(ims_path)[0].name,
+        **imaris_kwargs(cfg, work),
+    )
+
+
+def run_fuse(work, out_path, cfg: dict, formats=None) -> dict:
+    """Fuse to OME-Zarr and/or Imaris. With Imaris only, the OME-Zarr goes to
+    WORK/fused.ome.zarr and is deleted once the .ims is written."""
     _prepare(cfg, work)
-    return fuse_step(work, out_path, cfg)
+    paths = output_paths(out_path, formats)
+    zarr_out = paths.get("ome_zarr", Path(work) / FUSED_WORK_ZARR)
+    stats = fuse_step(work, zarr_out, cfg)
+    if "imaris" in paths:
+        t0 = time.time()
+        log.info("writing %s", paths["imaris"])
+        write_imaris(
+            zarr_out,
+            paths["imaris"],
+            cfg,
+            channels=TileLayout.load(work).channels,
+            work=work,
+        )
+        stats["imaris_seconds"] = round(time.time() - t0, 1)
+        if "ome_zarr" not in paths:
+            shutil.rmtree(zarr_out, ignore_errors=True)
+    return stats
+
+
+def run_convert(zarr_path, ims_path, cfg: dict, channels=None, colors=None, level=0):
+    """OME-Zarr -> .ims (channel names default to the zarr's omero labels)."""
+    parallel.set_start_method(cfg.get("start_method", "auto"))
+    return imaris.zarr_to_ims(
+        zarr_path,
+        ims_path,
+        channel_names=channels,
+        channel_colors=colors,
+        level=level,
+        image_name=_split_suffix(ims_path)[0].name,
+        **imaris_kwargs(cfg),
+    )
 
 
 def default_work_dir(out_path) -> Path:
-    out = Path(out_path)
-    name = out.name
-    for suffix in (".ome.zarr", ".zarr"):
-        if name.endswith(suffix):
-            name = name[: -len(suffix)]
-            break
-    return out.with_name(name + "_work")
+    stem, _ = _split_suffix(out_path)
+    return stem.with_name(stem.name + "_work")
 
 
-def run_all(src_dir, out_path, cfg: dict, work=None, clean_work: bool = False):
+def run_all(
+    src_dir,
+    out_path,
+    cfg: dict,
+    work=None,
+    clean_work: bool = False,
+    formats=None,
+):
     work = Path(work) if work else default_work_dir(out_path)
     t0 = time.time()
     timings = {}
@@ -79,7 +205,7 @@ def run_all(src_dir, out_path, cfg: dict, work=None, clean_work: bool = False):
         ("import", lambda: run_import(src_dir, work, cfg)),
         ("flatfield", lambda: run_flatfield(work, cfg)),
         ("register", lambda: run_register(work, cfg)),
-        ("fuse", lambda: run_fuse(work, out_path, cfg)),
+        ("fuse", lambda: run_fuse(work, out_path, cfg, formats)),
     ):
         ts = time.time()
         log.info("=== %s", name)
