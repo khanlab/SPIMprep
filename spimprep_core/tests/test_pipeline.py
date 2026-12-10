@@ -204,8 +204,9 @@ def test_fuse_imaris_outputs(run_dirs, tmp_path):
 
 
 def test_fuse_roi_and_full_matrix_match_full_output(run_dirs, tmp_path):
-    """fusion.roi gives the matching crop of the full output, and the
-    full-matrix resampling path gives the same voxels as the diagonal one."""
+    """fusion.roi gives the matching crop of the full output, and fusing with
+    the full-matrix resampling path and over all tiles per block (the
+    multiview-stitcher defaults) gives the same voxels as the defaults here."""
     work, out, _ = run_dirs
     full = zarr.open_group(str(out), mode="r")["0"][0]  # (c, z, y, x)
     z0, y0, y1 = 2, 8, 8 + full.shape[2] // 2
@@ -220,12 +221,15 @@ def test_fuse_roi_and_full_matrix_match_full_output(run_dirs, tmp_path):
         f"fusion.roi={{z: [{z0}, null], y: [{y0}, {y1}]}}",
         "--set",
         "fusion.diagonal_resampling=false",
+        "--set",
+        "fusion.tile_filter=false",
         "-j",
         "2",
     ]
     assert cli.main(args) == 0
     stats = json.loads((work / "qc" / "fusionstats.json").read_text())
     assert stats["diagonal_resampling"] is False
+    assert stats["tile_filter"] is False
     cropped = zarr.open_group(str(roi), mode="r")["0"][0]
     assert cropped.shape == (full.shape[0], full.shape[1] - z0, y1 - y0, full.shape[3])
     np.testing.assert_array_equal(cropped[:], full[:, z0:, y0:y1])

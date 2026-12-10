@@ -90,6 +90,11 @@ def main(argv=None):
         action="store_true",
         help="do not use the diagonal (1-D matrix) resampling path",
     )
+    ap.add_argument(
+        "--no-tile-filter",
+        action="store_true",
+        help="fuse each block over all tiles (multiview-stitcher default)",
+    )
     a = ap.parse_args(argv)
 
     import dask
@@ -134,6 +139,14 @@ def main(argv=None):
         verbose=False,
     )
     func, nblocks = info["func"], info["nblocks"]
+    if not a.no_tile_filter:
+        bboxes = _fusion_pool.tile_bboxes(
+            tiles.origins,
+            tiles.spacing,
+            [tiles.data.shape[-3:]] * tiles.n_tiles,
+            affines,
+        )
+        func = _fusion_pool.TileFilteredFuseChunk(func, bboxes)
     # blocks around the centre of the ROI, all channels
     c = [n // 2 for n in nblocks]
     ids = []
@@ -176,6 +189,10 @@ def main(argv=None):
         "work": str(a.work),
         "backend": a.backend,
         "n_tiles": tiles.n_tiles,
+        "tile_filter": not a.no_tile_filter,
+        "tiles_per_block": (
+            None if a.no_tile_filter else float(np.mean(func.n_selected))
+        ),
         "chunk": a.chunk,
         "roi_shape": {d: int(v) for d, v in osp["shape"].items()},
         "nblocks": [int(n) for n in nblocks],

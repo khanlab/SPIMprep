@@ -64,6 +64,9 @@ fusion:
   # resample with the faster 1-D (diagonal) matrix path when the transform has
   # no rotation/shear (identical results)
   diagonal_resampling: true
+  # fuse each output block from only the tiles that overlap it (identical
+  # output; multiview-stitcher otherwise plans every block over all tiles)
+  tile_filter: true
 
 ome_zarr:
   ngff_version: "0.4"

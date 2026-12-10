@@ -201,6 +201,7 @@ class MultiviewStitcherBackend(StitchBackend):
             _fusion_pool.disable_cupy_clear()
         dispatch = opts.get("dispatch", "initializer")
         diag = bool(opts.get("diagonal_resampling", True))
+        tile_filter = bool(opts.get("tile_filter", True))
         chunk = opts.get("output_chunksize") or {"z": 256, "y": 256, "x": 256}
         output_chunksize = {d: int(chunk[d]) for d in ("z", "y", "x")}
 
@@ -215,11 +216,27 @@ class MultiviewStitcherBackend(StitchBackend):
         )
 
         state = {"executor": None, "func": None, "batches": [], "pool_s": 0.0}
+        bboxes = _fusion_pool.tile_bboxes(
+            tiles.origins,
+            tiles.spacing,
+            [tiles.data.shape[-3:]] * tiles.n_tiles,
+            np.eye(4)[None].repeat(tiles.n_tiles, 0) if affines is None else affines,
+        )
 
         def start_pool(func):
             tp = time.time()
+            wfunc = func
+            if tile_filter:
+                wfunc = _fusion_pool.TileFilteredFuseChunk(func, bboxes)
+                kw = func.keywords
+                grid = [kw["ns_shape"][d] for d in kw["nsdims"]] + [
+                    -(-n // c) for n, c in zip(wfunc.shape, wfunc.chunk)
+                ]
+                n_sel = [len(wfunc.tiles_for_block(b)) for b in np.ndindex(*grid)]
+                state["tiles_per_block"] = round(float(np.mean(n_sel)), 2)
+                state["empty_blocks"] = int(np.sum(np.asarray(n_sel) == 0))
             if n_workers <= 1:
-                _fusion_pool.init(func, backend, diag)
+                _fusion_pool.init(wfunc, backend, diag)
                 state["executor"] = ThreadPoolExecutor(1)
             elif dispatch == "initializer":
                 state["executor"] = parallel.pool(
@@ -284,6 +301,9 @@ class MultiviewStitcherBackend(StitchBackend):
             "n_workers": n_workers,
             "dispatch": dispatch,
             "diagonal_resampling": diag,
+            "tile_filter": tile_filter,
+            "tiles_per_block": state.get("tiles_per_block"),
+            "empty_blocks": state.get("empty_blocks"),
             "start_method": parallel.start_method(),
             "n_tiles": tiles.n_tiles,
             "output_shape_czyx": [len(tiles.channels)] + shape,

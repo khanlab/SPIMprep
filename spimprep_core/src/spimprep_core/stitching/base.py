@@ -37,12 +37,28 @@ class TileSet:
         data = self.data[i]
         if self.tile_scale is None or not apply_gains:
             return data
-        dtype = data.dtype
-        scaled = data.astype(np.float32) * self.tile_scale(i)
-        if np.issubdtype(dtype, np.integer):
-            info = np.iinfo(dtype)
-            scaled = scaled.round().clip(info.min, info.max)
-        return scaled.astype(dtype)
+        import dask.array as da
+
+        f = np.asarray(self.tile_scale(i), np.float32)  # (c, z|1, 1, 1)
+        fchunks = tuple(
+            data.chunks[k] if f.shape[k] > 1 else (1,) for k in range(f.ndim)
+        )
+        return da.map_blocks(
+            _scale_block, data, da.from_array(f, chunks=fchunks), dtype=data.dtype
+        )
+
+
+def _scale_block(x, f):
+    """x * f (float32), rounded half to even and clipped to x's integer range,
+    in x's dtype: the same values as (x.astype(float32) * f).round().clip()
+    .astype(x.dtype), with one float buffer instead of four."""
+    y = x.astype(np.float32)
+    y *= f
+    if np.issubdtype(x.dtype, np.integer):
+        info = np.iinfo(x.dtype)
+        np.rint(y, out=y)
+        np.clip(y, info.min, info.max, out=y)
+    return y.astype(x.dtype, copy=False)
 
 
 @dataclass
