@@ -201,3 +201,97 @@ def test_fuse_imaris_outputs(run_dirs, tmp_path):
     assert only.exists()
     assert not (tmp_path / "only.ome.zarr").exists()
     assert not (work / pipeline.FUSED_WORK_ZARR).exists()
+
+
+def test_fuse_roi_and_full_matrix_match_full_output(run_dirs, tmp_path):
+    """fusion.roi gives the matching crop of the full output, and fusing with
+    the full-matrix resampling path and over all tiles per block (the
+    multiview-stitcher defaults) gives the same voxels as the defaults here."""
+    work, out, _ = run_dirs
+    full = zarr.open_group(str(out), mode="r")["0"][0]  # (c, z, y, x)
+    z0, y0, y1 = 2, 8, 8 + full.shape[2] // 2
+    roi = tmp_path / "roi.ome.zarr"
+    args = [
+        "fuse",
+        str(work),
+        str(roi),
+        "--set",
+        "fusion.backend=numpy",
+        "--set",
+        f"fusion.roi={{z: [{z0}, null], y: [{y0}, {y1}]}}",
+        "--set",
+        "fusion.diagonal_resampling=false",
+        "--set",
+        "fusion.tile_filter=false",
+        "-j",
+        "2",
+    ]
+    assert cli.main(args) == 0
+    stats = json.loads((work / "qc" / "fusionstats.json").read_text())
+    assert stats["diagonal_resampling"] is False
+    assert stats["tile_filter"] is False
+    cropped = zarr.open_group(str(roi), mode="r")["0"][0]
+    assert cropped.shape == (full.shape[0], full.shape[1] - z0, y1 - y0, full.shape[3])
+    np.testing.assert_array_equal(cropped[:], full[:, z0:, y0:y1])
+
+
+def test_fusion_workers_use_tile_filter_and_cache(run_dirs, tmp_path):
+    """The pool workers (not only the parent) run the tile-filtered block
+    function, and the chunk cache is hit."""
+    work, _, _ = run_dirs
+    out = tmp_path / "cached.ome.zarr"
+    args = [
+        "fuse",
+        str(work),
+        str(out),
+        "--set",
+        "fusion.backend=numpy",
+        "--set",
+        "fusion.chunk_cache_mb=256",
+        "--set",
+        "fusion.block_run=4",
+        # explicit: spimprep fuse saves --set values in WORK/config.yaml, and
+        # an earlier test turned the filter off
+        "--set",
+        "fusion.tile_filter=true",
+        "-j",
+        "2",
+    ]
+    assert cli.main(args) == 0
+    ws = json.loads((work / "qc" / "fusionstats.json").read_text())["worker_stats"]
+    assert ws["pids"] >= 1
+    assert ws["tile_filtered_blocks"] > 0
+    assert ws["chunk_cache_hits"] > 0
+
+
+def test_pyramid_level1_in_workers_matches_multiview_stitcher(run_dirs, tmp_path):
+    """Writing level 1 from the fusion workers gives the same store (all
+    levels, chunking and metadata) as multiview-stitcher's pyramid."""
+    work, _, _ = run_dirs
+    outs = {}
+    for mode in ("mvs", "workers"):
+        outs[mode] = tmp_path / f"{mode}.ome.zarr"
+        args = [
+            "fuse",
+            str(work),
+            str(outs[mode]),
+            "--set",
+            "fusion.backend=numpy",
+            "--set",
+            f"fusion.pyramid_level1={mode}",
+            "--set",
+            "fusion.tile_filter=true",
+            "-j",
+            "2",
+        ]
+        assert cli.main(args) == 0
+        stats = json.loads((work / "qc" / "fusionstats.json").read_text())
+        assert stats["pyramid_level1"] == mode
+    a = zarr.open_group(str(outs["mvs"]), mode="r")
+    b = zarr.open_group(str(outs["workers"]), mode="r")
+    assert dict(a.attrs) == dict(b.attrs)
+    levels = [d["path"] for d in a.attrs["multiscales"][0]["datasets"]]
+    assert len(levels) >= 2
+    for lv in levels:
+        assert a[lv].shape == b[lv].shape and a[lv].chunks == b[lv].chunks
+        np.testing.assert_array_equal(a[lv][:], b[lv][:])

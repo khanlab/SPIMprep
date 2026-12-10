@@ -287,7 +287,12 @@ def apply(work, cfg: dict) -> str:
     flats, darks = load_profiles(
         [model_dir(work, c) for c in range(n_chans)], (n_y, n_x)
     )
-    create_array(dst_path, src.shape, [1, 1] + out_chunks)
+    create_array(
+        dst_path,
+        src.shape,
+        [1, 1] + out_chunks,
+        compressor_spec=cfg["flatfield"].get("compressor"),
+    )
     z_slab = out_chunks[0]
     tasks = [
         (t, c, z0)

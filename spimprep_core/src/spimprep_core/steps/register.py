@@ -56,13 +56,15 @@ def load_affines(path, n_tiles: int) -> np.ndarray:
 def tileset(work, cfg, layout: TileLayout, gains_npz=None) -> TileSet:
     from ..stitching import gain_scaler
 
-    darr = da.from_zarr(fusion_input(work, cfg))
+    src = fusion_input(work, cfg)
+    darr = da.from_zarr(src)
     return TileSet(
         data=darr,
         origins=layout.origins(),
         spacing=layout.spacing(),
         channels=list(layout.channels),
         tile_scale=gain_scaler(gains_npz, int(darr.shape[2])) if gains_npz else None,
+        source=src,
     )
 
 

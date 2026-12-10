@@ -24,6 +24,9 @@ flatfield:
   device: auto # BaSiC (pytorch) device: auto, cuda, mps or cpu
   downsample: 4 # block-average sampled planes before fitting
   out_chunks: [256, 256, 256] # zyx chunks of the corrected tiles (fusion input)
+  # blosc codec of the corrected tiles: {cname, clevel, shuffle}
+  # (shuffle: noshuffle, shuffle or bitshuffle)
+  compressor: {cname: lz4, clevel: 5, shuffle: bitshuffle}
   fitting_opts:
     get_darkfield: false
     working_size: tile # tile: the sampled planes' own shape; or an int / [y, x]
@@ -61,9 +64,30 @@ fusion:
   n_workers: auto # auto: 32 on GPU, one per worker otherwise
   output_chunksize: {z: 256, y: 256, x: 256}
   dispatch: initializer # initializer (fuse function sent once per worker) or per_task
+  # resample with the faster 1-D (diagonal) matrix path when the transform has
+  # no rotation/shear (identical results)
+  diagonal_resampling: true
+  # fuse each output block from only the tiles that overlap it (identical
+  # output; multiview-stitcher otherwise plans every block over all tiles)
+  tile_filter: true
+  # per-worker cache of decoded, gain-scaled input chunks, in MB (0: off):
+  # every input chunk is read by several output blocks. auto: 1024 with cupy
+  # (adds ~1 GB RAM per worker), 0 with numpy
+  chunk_cache_mb: auto
+  # consecutive output blocks handed to a worker at a time (neighbours share
+  # input chunks, so a run of blocks hits the chunk cache); auto: 4 with the
+  # cache, else 1
+  block_run: auto
+  # pyramid level 1: workers (each fusion task fuses the 2x2x2 blocks of one
+  # level-1 chunk and writes it, so level 0 is not read back) or mvs
+  # (multiview-stitcher builds it from level 0 afterwards). Same voxels.
+  pyramid_level1: workers
 
 ome_zarr:
   ngff_version: "0.4"
+  # output chunk compressor (numcodecs config), e.g. {id: zstd, level: 1} or
+  # {id: blosc, cname: lz4, clevel: 5, shuffle: 1}; null: zarr's default (zstd)
+  compressor: null
   xyz_orientation: RPI
   omero:
     default_color: FFFFFF
