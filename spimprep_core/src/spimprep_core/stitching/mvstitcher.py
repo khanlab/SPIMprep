@@ -203,8 +203,17 @@ class MultiviewStitcherBackend(StitchBackend):
         dispatch = opts.get("dispatch", "initializer")
         diag = bool(opts.get("diagonal_resampling", True))
         tile_filter = bool(opts.get("tile_filter", True))
-        cache_mb = float(opts.get("chunk_cache_mb", 0) or 0)
-        block_run = max(1, int(opts.get("block_run", 1) or 1))
+        cache_mb = opts.get("chunk_cache_mb", "auto")
+        if cache_mb in (None, "auto"):
+            # GPU fusion is bound by CPU-side reads (decode + gains) and gains
+            # ~1.3x from the cache; numpy fusion is bound by resampling and
+            # loses from the extra memory (whole-brain slab benchmark, #80)
+            cache_mb = 1024 if backend == "cupy" else 0
+        cache_mb = float(cache_mb)
+        block_run = opts.get("block_run", "auto")
+        if block_run in (None, "auto"):
+            block_run = 4 if cache_mb > 0 else 1
+        block_run = max(1, int(block_run))
         chunk = opts.get("output_chunksize") or {"z": 256, "y": 256, "x": 256}
         output_chunksize = {d: int(chunk[d]) for d in ("z", "y", "x")}
 
