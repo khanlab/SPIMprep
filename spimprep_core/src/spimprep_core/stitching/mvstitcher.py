@@ -60,6 +60,21 @@ def build_sims(tiles: TileSet, affines=None):
     return sims
 
 
+def crop_stack_properties(osp, roi):
+    """Restrict output stack properties to roi = {dim: [start, stop]} in output
+    voxels (None or missing dims: whole extent). For tests and benchmarks."""
+    if not roi:
+        return osp
+    osp = {k: dict(v) if isinstance(v, dict) else v for k, v in osp.items()}
+    for d, (start, stop) in roi.items():
+        n = int(osp["shape"][d])
+        start = max(0, min(n, int(start)))
+        stop = n if stop is None else max(start + 1, min(n, int(stop)))
+        osp["origin"][d] = osp["origin"][d] + start * osp["spacing"][d]
+        osp["shape"][d] = stop - start
+    return osp
+
+
 def fused_stack_properties(sims):
     """Union of the tiles at stage positions, at the tile spacing."""
     from multiview_stitcher import fusion
@@ -191,7 +206,7 @@ class MultiviewStitcherBackend(StitchBackend):
         dask.config.set(scheduler="single-threaded")
         _fusion_pool.quiet_warnings()
         sims = build_sims(tiles, affines)
-        osp = fused_stack_properties(sims)
+        osp = crop_stack_properties(fused_stack_properties(sims), opts.get("roi"))
         log.info(
             "fused volume: shape %s, spacing %s um",
             dict(osp["shape"]),
