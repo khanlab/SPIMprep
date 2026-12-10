@@ -1,0 +1,251 @@
+"""Command-line interface: ``spimprep <step> ...``.
+
+Settings come from the packaged defaults, WORK/config.yaml, ``--config FILE``
+and flags (highest precedence). Any setting can also be given with
+``--set section.key=value`` (value parsed as YAML); see ``spimprep config``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+
+import yaml
+
+from . import __version__
+from . import config as config_mod
+
+# flag dest -> dotted config key
+FLAG_KEYS = {
+    "workers": "workers",
+    "start_method": "start_method",
+    "channels": "import.channels",
+    "rescale": "import.intensity_rescaling",
+    "tiles_x": "import.subset_tiles_x",
+    "tiles_y": "import.subset_tiles_y",
+    "z_slab": "import.z_slab",
+    "device": "flatfield.device",
+    "max_images": "flatfield.max_n_images",
+    "reg_channel": "registration_channel",
+    "binning": "registration.registration_binning",
+    "gains_mode": "intensity_normalization.mode",
+    "fusion_backend": "fusion.backend",
+    "fusion_workers": "fusion.n_workers",
+    "chunk": "fusion.output_chunksize",
+    "orientation": "ome_zarr.xyz_orientation",
+}
+
+
+def _common(p):
+    g = p.add_argument_group("common options")
+    g.add_argument(
+        "--config",
+        action="append",
+        default=[],
+        metavar="FILE",
+        help="YAML config file (can be repeated; later files win)",
+    )
+    g.add_argument(
+        "--set",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="set any config key, e.g. --set fusion.dispatch=per_task",
+    )
+    g.add_argument(
+        "-j", "--workers", type=int, help="worker processes (default: all cores)"
+    )
+    g.add_argument(
+        "--start-method",
+        choices=["auto", "fork", "spawn", "forkserver"],
+        help="process start method (default: fork on Linux, spawn elsewhere)",
+    )
+    g.add_argument("-v", "--verbose", action="store_true")
+    g.add_argument("-q", "--quiet", action="store_true")
+
+
+def _import_opts(p):
+    g = p.add_argument_group("import")
+    g.add_argument(
+        "--channels",
+        nargs="+",
+        metavar="NAME",
+        help="stain names, in channel order (C00, C01, ...)",
+    )
+    g.add_argument(
+        "--rescale", type=float, help="intensity rescaling on import (default 0.5)"
+    )
+    g.add_argument(
+        "--tiles-x",
+        nargs="+",
+        type=int,
+        metavar="I",
+        help="only these tile indices (first index in the filenames)",
+    )
+    g.add_argument(
+        "--tiles-y",
+        nargs="+",
+        type=int,
+        metavar="J",
+        help="only these tile indices (second index in the filenames)",
+    )
+    g.add_argument("--z-slab", type=int, help="z-planes per read (default 32)")
+
+
+def _flatfield_opts(p):
+    g = p.add_argument_group("flatfield")
+    g.add_argument(
+        "--device", choices=["auto", "cpu", "cuda", "mps"], help="BaSiC device"
+    )
+    g.add_argument(
+        "--max-images", type=int, help="planes sampled per channel (default 5000)"
+    )
+
+
+def _register_opts(p):
+    g = p.add_argument_group("registration")
+    g.add_argument(
+        "--reg-channel",
+        metavar="NAME|INDEX|auto",
+        help="registration channel (default: auto, scored on tile overlaps)",
+    )
+    g.add_argument(
+        "--binning", type=int, help="registration binning in z, y and x (default 4)"
+    )
+    g.add_argument(
+        "--no-gains", action="store_true", help="no per-tile intensity equalisation"
+    )
+    g.add_argument("--gains-mode", choices=["tile", "tile_z"])
+
+
+def _fuse_opts(p):
+    g = p.add_argument_group("fusion")
+    g.add_argument("--fusion-backend", choices=["auto", "numpy", "cupy"])
+    g.add_argument("--fusion-workers", type=int, help="concurrent output blocks")
+    g.add_argument(
+        "--chunk", type=int, help="output chunk size (z, y and x; default 256)"
+    )
+    g.add_argument("--orientation", help="xyz_orientation attribute (default RPI)")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(
+        prog="spimprep",
+        description="Blaze lightsheet tiles -> flatfield-corrected, stitched OME-Zarr",
+    )
+    ap.add_argument("--version", action="version", version=f"spimprep {__version__}")
+    sub = ap.add_subparsers(dest="command", required=True, metavar="COMMAND")
+
+    p = sub.add_parser("run", help="whole pipeline: import, flatfield, register, fuse")
+    p.add_argument("input", help="folder with the Blaze OME-TIFF files")
+    p.add_argument("output", help="output OME-Zarr (e.g. sample.ome.zarr)")
+    p.add_argument("--work", help="work directory (default: <output>_work)")
+    p.add_argument("--no-flatfield", action="store_true")
+    p.add_argument(
+        "--clean-work",
+        action="store_true",
+        help="delete the intermediate tile zarrs at the end",
+    )
+    for f in (_import_opts, _flatfield_opts, _register_opts, _fuse_opts, _common):
+        f(p)
+
+    p = sub.add_parser("import", help="Blaze OME-TIFFs -> WORK/raw.zarr + layout.json")
+    p.add_argument("input")
+    p.add_argument("work")
+    _import_opts(p)
+    _common(p)
+
+    p = sub.add_parser("flatfield", help="fit and apply BaSiC flatfield correction")
+    p.add_argument("work")
+    m = p.add_mutually_exclusive_group()
+    m.add_argument("--fit-only", action="store_true")
+    m.add_argument("--apply-only", action="store_true")
+    _flatfield_opts(p)
+    _common(p)
+
+    p = sub.add_parser("register", help="channel scoring, registration, tile gains")
+    p.add_argument("work")
+    _register_opts(p)
+    _common(p)
+
+    p = sub.add_parser("fuse", help="fuse registered tiles into a multiscale OME-Zarr")
+    p.add_argument("work")
+    p.add_argument("output")
+    _fuse_opts(p)
+    _common(p)
+
+    p = sub.add_parser("config", help="print the resolved configuration (YAML)")
+    p.add_argument("work", nargs="?", help="work directory (adds its config.yaml)")
+    _common(p)
+    return ap
+
+
+def resolve_config(args) -> dict:
+    overrides = {}
+    for dest, key in FLAG_KEYS.items():
+        v = getattr(args, dest, None)
+        if v is None:
+            continue
+        if dest == "binning":
+            v = {"z": v, "y": v, "x": v}
+        elif dest == "chunk":
+            v = {"z": v, "y": v, "x": v}
+        elif dest == "reg_channel" and str(v).isdigit():
+            v = int(v)
+        overrides[key] = v
+    if getattr(args, "no_gains", False):
+        overrides["intensity_normalization.enabled"] = False
+    if getattr(args, "no_flatfield", False):
+        overrides["flatfield.enabled"] = False
+    for expr in args.set:
+        k, v = config_mod.parse_set(expr)
+        overrides[k] = v
+    work = getattr(args, "work", None)
+    if args.command in ("import", "run"):
+        work = None  # a fresh import starts from the defaults
+    return config_mod.load(work=work, config_files=args.config, overrides=overrides)
+
+
+def setup_logging(args) -> None:
+    level = (
+        logging.DEBUG
+        if args.verbose
+        else logging.WARNING if args.quiet else logging.INFO
+    )
+    logging.basicConfig(
+        level=level,
+        format="%(asctime)s %(levelname)s %(message)s",
+        datefmt="%H:%M:%S",
+        stream=sys.stderr,
+    )
+    logging.getLogger("spimprep").setLevel(level)
+
+
+def main(argv=None) -> int:
+    args = build_parser().parse_args(argv)
+    setup_logging(args)
+    cfg = resolve_config(args)
+    from . import pipeline
+
+    if args.command == "config":
+        sys.stdout.write(yaml.safe_dump(cfg, sort_keys=False))
+    elif args.command == "run":
+        pipeline.run_all(
+            args.input, args.output, cfg, work=args.work, clean_work=args.clean_work
+        )
+    elif args.command == "import":
+        pipeline.run_import(args.input, args.work, cfg)
+    elif args.command == "flatfield":
+        pipeline.run_flatfield(
+            args.work, cfg, fit=not args.apply_only, apply=not args.fit_only
+        )
+    elif args.command == "register":
+        pipeline.run_register(args.work, cfg)
+    elif args.command == "fuse":
+        pipeline.run_fuse(args.work, args.output, cfg)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

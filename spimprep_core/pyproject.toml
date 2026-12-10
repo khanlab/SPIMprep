@@ -1,0 +1,47 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "spimprep-core"
+version = "0.1.0"
+description = "Standalone SPIMprep: Blaze lightsheet tiles to a stitched, flatfield-corrected OME-Zarr (no Snakemake)"
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "Khan Lab" }]
+# basicpy 2.0.0 needs scipy<1.13, which has no wheels for Python 3.13
+requires-python = ">=3.10,<3.13"
+dependencies = [
+    "numpy>=1.24",
+    "dask>=2024.1",
+    "zarr>=3.0.8,<4",
+    "tifffile>=2024.1",
+    "xmltodict>=0.13",
+    "scikit-image>=0.21",
+    "scipy>=1.10,<1.13",
+    "pyyaml>=6",
+    "torch>=2.1",
+    "basicpy==2.0.0",
+    "multiview-stitcher==0.1.64",
+]
+
+[project.optional-dependencies]
+# GPU fusion (Linux + NVIDIA only)
+gpu = ["cupy-cuda12x>=13.6"]
+test = ["pytest>=7"]
+
+[project.scripts]
+spimprep = "spimprep_core.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/khanlab/SPIMprep"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/spimprep_core"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "slow: longer synthetic end-to-end tests",
+    "regression: compare against the Snakemake pipeline (needs real data, opt-in with --regression)",
+]

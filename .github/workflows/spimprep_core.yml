@@ -1,0 +1,42 @@
+---
+name: spimprep-core (standalone)
+on:
+  push:
+    paths:
+      - "spimprep_core/**"
+      - ".github/workflows/spimprep_core.yml"
+  pull_request:
+    paths:
+      - "spimprep_core/**"
+      - ".github/workflows/spimprep_core.yml"
+  workflow_dispatch:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install (CPU-only torch)
+        shell: bash
+        run: |
+          uv venv
+          uv pip install --index-strategy unsafe-best-match \
+            --extra-index-url https://download.pytorch.org/whl/cpu \
+            "./spimprep_core[test]"
+
+      - name: CLI smoke test
+        shell: bash
+        run: uv run --no-project spimprep --help
+
+      - name: pytest
+        shell: bash
+        run: uv run --no-project python -m pytest spimprep_core/tests -v -p no:cacheprovider

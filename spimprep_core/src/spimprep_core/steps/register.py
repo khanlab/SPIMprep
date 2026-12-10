@@ -1,0 +1,129 @@
+"""Registration: channel selection, background tile exclusion, tile affines via
+the stitching backend, then per-tile intensity gains."""
+
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+
+import dask.array as da
+import numpy as np
+
+from ..layout import TileLayout
+from ..stitching import TileSet, get_backend
+from . import channels as channel_scoring
+from . import gains as tile_gains
+from .flatfield import fusion_input
+
+log = logging.getLogger("spimprep")
+
+AFFINES_NPZ = "affines.npz"
+
+
+def background_threshold(tile_means) -> float | None:
+    """First valley of the histogram of per-tile means (None if no valley)."""
+    from scipy.signal import find_peaks
+
+    hist, edges = np.histogram(tile_means, bins=100)
+    valleys, _ = find_peaks(-hist)
+    return float(edges[valleys[0]]) if valleys.size else None
+
+
+def tiles_with_sample(darr, channel: int) -> list:
+    n_z = darr.shape[2]
+    z_step = max(1, n_z // 64)
+    import dask
+
+    with dask.config.set(scheduler="threads"):
+        means = darr[:, channel, ::z_step].mean(axis=(1, 2, 3)).compute()
+    thr = background_threshold(means)
+    log.info("tile means %s, background threshold %s", np.round(means, 1).tolist(), thr)
+    if thr is None:
+        return [True] * len(means)
+    return [bool(m > thr) for m in means]
+
+
+def save_affines(path, affines) -> None:
+    np.savez(path, **{f"tile_{i}": np.asarray(a) for i, a in enumerate(affines)})
+
+
+def load_affines(path, n_tiles: int) -> np.ndarray:
+    z = np.load(path)
+    return np.stack([z[f"tile_{i}"] for i in range(n_tiles)])
+
+
+def tileset(work, cfg, layout: TileLayout, gains_npz=None) -> TileSet:
+    from ..stitching import gain_scaler
+
+    darr = da.from_zarr(fusion_input(work, cfg))
+    return TileSet(
+        data=darr,
+        origins=layout.origins(),
+        spacing=layout.spacing(),
+        channels=list(layout.channels),
+        tile_scale=gain_scaler(gains_npz, int(darr.shape[2])) if gains_npz else None,
+    )
+
+
+def register(work, cfg: dict) -> dict:
+    work = Path(work)
+    layout = TileLayout.load(work)
+    zarr_path = fusion_input(work, cfg)
+    log.info("registering %s", zarr_path)
+
+    scores = channel_scoring.score_channels(
+        zarr_path, layout, cfg, out_json=work / channel_scoring.CHANNEL_JSON
+    )
+    reg_channel = int(scores["selected_index"])
+
+    tiles = tileset(work, cfg, layout)
+    rcfg = dict(cfg["registration"])
+    # the histogram-valley heuristic is unreliable with few tiles (it always
+    # drops the dimmest one), so only use it above a minimum tile count
+    min_tiles = int(rcfg.get("exclude_background_min_tiles", 8))
+    if rcfg.get("exclude_background_tiles", True) and tiles.n_tiles >= min_tiles:
+        include = tiles_with_sample(tiles.data, reg_channel)
+    else:
+        include = [True] * tiles.n_tiles
+    log.info(
+        "registering %d/%d tiles on channel %s",
+        sum(include),
+        tiles.n_tiles,
+        layout.channels[reg_channel],
+    )
+    backend = get_backend(rcfg.get("backend", "multiview-stitcher"))
+    result = backend.register(tiles, reg_channel, include, rcfg)
+    save_affines(work / AFFINES_NPZ, result.affines)
+    for i, A in enumerate(result.affines):
+        log.debug("tile %d translation %s", i, np.round(A[:3, 3], 2).tolist())
+    info = dict(
+        result.info, registration_channel=layout.channels[reg_channel], included=include
+    )
+    (work / "qc").mkdir(exist_ok=True)
+    (work / "qc" / "registration.json").write_text(
+        json.dumps(
+            dict(
+                info,
+                translations_um=[
+                    np.round(A[:3, 3], 3).tolist() for A in result.affines
+                ],
+            ),
+            indent=1,
+        )
+    )
+
+    gains_npz = work / tile_gains.GAINS_NPZ
+    if cfg["intensity_normalization"].get("enabled", True):
+        tile_gains.estimate_gains(
+            zarr_path,
+            layout,
+            result.affines,
+            cfg,
+            selected_channel=reg_channel,
+            out_npz=gains_npz,
+            out_qc=work / tile_gains.GAINS_QC_JSON,
+        )
+    elif gains_npz.exists():
+        gains_npz.unlink()
+    return info
