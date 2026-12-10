@@ -58,9 +58,13 @@ def now() -> str:
 
 @lru_cache(maxsize=None)
 def git_commit() -> str | None:
-    """Commit the package was installed from: PEP 610 direct_url.json for
-    ``pip/uv install git+...``, else ``git`` in a source checkout (editable
-    install). None for a wheel from an index."""
+    """Commit the package was installed from: $SPIMPREP_GIT_COMMIT (set in the
+    container images), PEP 610 direct_url.json for ``pip/uv install git+...``,
+    else ``git`` in a source checkout (editable install). None for a wheel from
+    an index."""
+    env = os.environ.get("SPIMPREP_GIT_COMMIT", "").strip()
+    if env and env != "unknown":
+        return env
     try:
         text = metadata.distribution(DIST_NAME).read_text("direct_url.json")
         if text:

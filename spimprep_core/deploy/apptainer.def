@@ -1,0 +1,55 @@
+# Apptainer image without Docker: the same steps as ../Dockerfile.
+# Build from the spimprep_core folder (paths in %files are relative to it):
+#   cd spimprep_core && apptainer build \
+#     --build-arg REVISION=$(git rev-parse HEAD) spimprep-core.sif deploy/apptainer.def
+# Run (--nv passes the host's NVIDIA driver through):
+#   apptainer run --nv spimprep-core.sif run /data/blaze /data/out.ims --channels ...
+Bootstrap: docker
+From: python:3.12-slim-bookworm
+
+%arguments
+    REVISION=unknown
+
+%files
+    pyproject.toml /opt/spimprep-src/pyproject.toml
+    README.md /opt/spimprep-src/README.md
+    src /opt/spimprep-src/src
+    deploy/requirements-gpu-linux.txt /opt/spimprep-src/deploy/requirements-gpu-linux.txt
+
+%environment
+    export VIRTUAL_ENV=/opt/spimprep
+    export PATH=/opt/spimprep/bin:$PATH
+    export MPLCONFIGDIR=/tmp/matplotlib
+    export SPIMPREP_GIT_COMMIT={{ REVISION }}
+
+%post
+    set -eu
+    export UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_NO_CACHE=1
+    # /tmp and /var/tmp may be bound from the (small) host disk during %post;
+    # the CUDA wheels need several GB
+    export TMPDIR=/opt/build-tmp
+    mkdir -p "$TMPDIR"
+    pip install --no-cache-dir uv==0.8.17
+    uv venv /opt/spimprep
+    export VIRTUAL_ENV=/opt/spimprep
+    uv pip install --require-hashes --index-strategy unsafe-best-match \
+        -r /opt/spimprep-src/deploy/requirements-gpu-linux.txt
+    # cupy loads libnvrtc etc. by name: register the pip CUDA libraries
+    ls -d /opt/spimprep/lib/python3.12/site-packages/nvidia/*/lib \
+        > /etc/ld.so.conf.d/spimprep-cuda.conf
+    ldconfig
+    uv pip install --no-deps /opt/spimprep-src
+    pip uninstall -y uv
+    rm -rf /opt/spimprep-src "$TMPDIR"
+    /opt/spimprep/bin/spimprep --version
+
+%runscript
+    exec /opt/spimprep/bin/spimprep "$@"
+
+%test
+    /opt/spimprep/bin/spimprep --version
+
+%labels
+    org.opencontainers.image.title spimprep-core
+    org.opencontainers.image.revision {{ REVISION }}
+    org.opencontainers.image.source https://github.com/khanlab/SPIMprep
