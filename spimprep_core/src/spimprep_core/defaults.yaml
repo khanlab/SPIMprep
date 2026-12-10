@@ -67,6 +67,12 @@ fusion:
   # fuse each output block from only the tiles that overlap it (identical
   # output; multiview-stitcher otherwise plans every block over all tiles)
   tile_filter: true
+  # per-worker cache of decoded, gain-scaled input chunks (MB; 0: off): every
+  # input chunk is read by several output blocks
+  chunk_cache_mb: 0
+  # consecutive output blocks handed to a worker at a time (neighbours share
+  # input chunks, so a run of blocks hits the chunk cache)
+  block_run: 1
 
 ome_zarr:
   ngff_version: "0.4"

@@ -233,3 +233,32 @@ def test_fuse_roi_and_full_matrix_match_full_output(run_dirs, tmp_path):
     cropped = zarr.open_group(str(roi), mode="r")["0"][0]
     assert cropped.shape == (full.shape[0], full.shape[1] - z0, y1 - y0, full.shape[3])
     np.testing.assert_array_equal(cropped[:], full[:, z0:, y0:y1])
+
+
+def test_fusion_workers_use_tile_filter_and_cache(run_dirs, tmp_path):
+    """The pool workers (not only the parent) run the tile-filtered block
+    function, and the chunk cache is hit."""
+    work, _, _ = run_dirs
+    out = tmp_path / "cached.ome.zarr"
+    args = [
+        "fuse",
+        str(work),
+        str(out),
+        "--set",
+        "fusion.backend=numpy",
+        "--set",
+        "fusion.chunk_cache_mb=256",
+        "--set",
+        "fusion.block_run=4",
+        # explicit: spimprep fuse saves --set values in WORK/config.yaml, and
+        # an earlier test turned the filter off
+        "--set",
+        "fusion.tile_filter=true",
+        "-j",
+        "2",
+    ]
+    assert cli.main(args) == 0
+    ws = json.loads((work / "qc" / "fusionstats.json").read_text())["worker_stats"]
+    assert ws["pids"] >= 1
+    assert ws["tile_filtered_blocks"] > 0
+    assert ws["chunk_cache_hits"] > 0

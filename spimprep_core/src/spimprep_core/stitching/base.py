@@ -27,17 +27,38 @@ class TileSet:
     spacing: np.ndarray  # (3,) zyx (um)
     channels: list
     tile_scale: Callable | None = None  # i_tile -> float32 factors (c, z|1, 1, 1)
+    source: str | None = None  # zarr path of data (for cached chunk reads)
 
     @property
     def n_tiles(self) -> int:
         return int(self.data.shape[0])
 
-    def tile(self, i: int, apply_gains: bool = True):
-        """Tile i as a lazy (c, z, y, x) array, with intensity gains applied."""
+    def tile(self, i: int, apply_gains: bool = True, cached: bool = False):
+        """Tile i as a lazy (c, z, y, x) array, with intensity gains applied.
+
+        cached: read chunks through a per-process LRU cache of decoded (and
+        gain-scaled) chunks (see set_chunk_cache), for fusion, where every
+        input chunk is needed by several output blocks."""
         data = self.data[i]
+        import dask.array as da
+
+        if cached and self.source is not None:
+            f = None
+            if self.tile_scale is not None and apply_gains:
+                f = np.asarray(self.tile_scale(i), np.float32)
+            reader = CachedTileReader(
+                self.source, i, data.shape, data.dtype, f, chunks=data.chunksize
+            )
+            return da.from_array(
+                reader,
+                chunks=data.chunks,
+                name=f"cachedtile-{reader.token()}",
+                asarray=False,
+                lock=False,
+                meta=np.empty((0,) * data.ndim, data.dtype),
+            )
         if self.tile_scale is None or not apply_gains:
             return data
-        import dask.array as da
 
         f = np.asarray(self.tile_scale(i), np.float32)  # (c, z|1, 1, 1)
         fchunks = tuple(
@@ -59,6 +80,101 @@ def _scale_block(x, f):
         np.rint(y, out=y)
         np.clip(y, info.min, info.max, out=y)
     return y.astype(x.dtype, copy=False)
+
+
+_CACHE = {"max_bytes": 0, "bytes": 0, "lru": None, "arrays": {}, "hits": 0, "misses": 0}
+
+
+def set_chunk_cache(max_mb: float) -> None:
+    """Size of this process's cache of decoded tile chunks (0: off)."""
+    from collections import OrderedDict
+
+    _CACHE.update(
+        max_bytes=int(max_mb * 2**20), bytes=0, lru=OrderedDict(), hits=0, misses=0
+    )
+
+
+def chunk_cache_stats() -> dict:
+    return {k: _CACHE[k] for k in ("hits", "misses", "bytes", "max_bytes")}
+
+
+class CachedTileReader:
+    """Array-like (c, z, y, x) view of tile i of a (tile, c, z, y, x) zarr whose
+    __getitem__ returns decoded, gain-scaled chunks and keeps the most recently
+    used ones per process (picklable: holds only the path and the factors)."""
+
+    def __init__(self, source, i, shape, dtype, factors=None, chunks=None):
+        self.source = str(source)
+        self.i = int(i)
+        self.shape = tuple(int(n) for n in shape)
+        self.chunks = tuple(int(c) for c in (chunks or shape))  # regular chunk shape
+        self.dtype = np.dtype(dtype)
+        self.ndim = len(self.shape)
+        self.factors = factors  # (c, z|1, 1, 1) float32 or None
+
+    def token(self):
+        from dask.base import tokenize
+
+        return tokenize(self.source, self.i, self.shape, self.factors)
+
+    def _array(self):
+        arr = _CACHE["arrays"].get(self.source)
+        if arr is None:
+            import zarr
+
+            arr = _CACHE["arrays"][self.source] = zarr.open_array(self.source, mode="r")
+        return arr
+
+    def _read(self, sl):
+        full = tuple(s_ if isinstance(s_, slice) else slice(s_, s_ + 1) for s_ in sl)
+        x = self._array()[(self.i,) + full]
+        if self.factors is not None:
+            f = self.factors[full[0]]
+            if f.shape[1] > 1:
+                f = f[:, full[1]]
+            x = _scale_block(x, f)
+        return x[tuple(slice(None) if isinstance(s_, slice) else 0 for s_ in sl)]
+
+    def __getitem__(self, sl):
+        if not isinstance(sl, tuple):
+            sl = (sl,)
+        sl = sl + (slice(None),) * (self.ndim - len(sl))
+        lru = _CACHE["lru"]
+        if not _CACHE["max_bytes"] or lru is None:
+            return self._read(tuple(sl))
+        # dask fuses later slicing into the read, so requests are sub-regions
+        # (ints or slices) of one chunk: read and cache that whole chunk
+        start, stop, sub = [], [], []
+        for s_, n, c in zip(sl, self.shape, self.chunks):
+            if isinstance(s_, slice):
+                a, b, step = s_.indices(n)
+                if step != 1:
+                    return self._read(tuple(sl))
+                lo = (a // c) * c
+                if b > a and (b - 1) // c != a // c:
+                    return self._read(tuple(sl))  # spans chunks: no caching
+                sub.append(slice(a - lo, b - lo, step))
+            else:
+                a = int(s_) % n
+                lo = (a // c) * c
+                sub.append(a - lo)
+            start.append(lo)
+            stop.append(min(lo + c, n))
+        key = (self.source, self.i, tuple(start))
+        x = lru.get(key)
+        if x is not None:
+            lru.move_to_end(key)
+            _CACHE["hits"] += 1
+        else:
+            _CACHE["misses"] += 1
+            x = self._read(tuple(slice(a, b) for a, b in zip(start, stop)))
+            x.flags.writeable = False  # shared between blocks
+            lru[key] = x
+            _CACHE["bytes"] += x.nbytes
+            while _CACHE["bytes"] > _CACHE["max_bytes"] and len(lru) > 1:
+                _, old = lru.popitem(last=False)
+                _CACHE["bytes"] -= old.nbytes
+        return x[tuple(sub)]
 
 
 @dataclass

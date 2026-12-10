@@ -27,14 +27,14 @@ METADATA_KEY = "affine_metadata"
 REGISTERED_KEY = "affine_registered"
 
 
-def _sim(tiles: TileSet, i: int, apply_gains=True):
+def _sim(tiles: TileSet, i: int, apply_gains=True, cached=False):
     from multiview_stitcher import io
     from multiview_stitcher import spatial_image_utils as si_utils
 
     o = tiles.origins[i]
     s = tiles.spacing
     return si_utils.get_sim_from_array(
-        tiles.tile(i, apply_gains=apply_gains),
+        tiles.tile(i, apply_gains=apply_gains, cached=cached),
         dims=["c", "z", "y", "x"],
         scale={"z": float(s[0]), "y": float(s[1]), "x": float(s[2])},
         translation={"z": float(o[0]), "y": float(o[1]), "x": float(o[2])},
@@ -43,15 +43,16 @@ def _sim(tiles: TileSet, i: int, apply_gains=True):
     )
 
 
-def build_sims(tiles: TileSet, affines=None):
+def build_sims(tiles: TileSet, affines=None, cached=False):
     """Spatial images with the stage translation (affine_metadata) and the
-    registration affine (affine_registered; identity if affines is None)."""
+    registration affine (affine_registered; identity if affines is None).
+    cached: read tile chunks through the per-process chunk cache."""
     from multiview_stitcher import param_utils
     from multiview_stitcher import spatial_image_utils as si_utils
 
     sims = []
     for i in range(tiles.n_tiles):
-        sim = _sim(tiles, i)
+        sim = _sim(tiles, i, cached=cached)
         A = np.eye(4) if affines is None else np.asarray(affines[i])
         si_utils.set_sim_affine(
             sim, param_utils.affine_to_xaffine(A), transform_key=REGISTERED_KEY
@@ -202,12 +203,14 @@ class MultiviewStitcherBackend(StitchBackend):
         dispatch = opts.get("dispatch", "initializer")
         diag = bool(opts.get("diagonal_resampling", True))
         tile_filter = bool(opts.get("tile_filter", True))
+        cache_mb = float(opts.get("chunk_cache_mb", 0) or 0)
+        block_run = max(1, int(opts.get("block_run", 1) or 1))
         chunk = opts.get("output_chunksize") or {"z": 256, "y": 256, "x": 256}
         output_chunksize = {d: int(chunk[d]) for d in ("z", "y", "x")}
 
         dask.config.set(scheduler="single-threaded")
         _fusion_pool.quiet_warnings()
-        sims = build_sims(tiles, affines)
+        sims = build_sims(tiles, affines, cached=cache_mb > 0)
         osp = crop_stack_properties(fused_stack_properties(sims), opts.get("roi"))
         log.info(
             "fused volume: shape %s, spacing %s um",
@@ -236,19 +239,19 @@ class MultiviewStitcherBackend(StitchBackend):
                 state["tiles_per_block"] = round(float(np.mean(n_sel)), 2)
                 state["empty_blocks"] = int(np.sum(np.asarray(n_sel) == 0))
             if n_workers <= 1:
-                _fusion_pool.init(wfunc, backend, diag)
+                _fusion_pool.init(wfunc, backend, diag, cache_mb)
                 state["executor"] = ThreadPoolExecutor(1)
             elif dispatch == "initializer":
                 state["executor"] = parallel.pool(
                     n_workers,
                     initializer=_fusion_pool.init,
-                    initargs=(func, backend, diag),
+                    initargs=(wfunc, backend, diag, cache_mb),
                 )
             else:
                 state["executor"] = parallel.pool(
                     n_workers,
                     initializer=_fusion_pool.init,
-                    initargs=(None, backend, diag),
+                    initargs=(None, backend, diag, cache_mb),
                 )
             list(state["executor"].map(_fusion_pool.noop, range(max(1, n_workers))))
             state["func"] = func
@@ -268,7 +271,11 @@ class MultiviewStitcherBackend(StitchBackend):
                 # pyramid levels (or per-task dispatch): pickle func per task
                 list(state["executor"].map(func, block_ids))
             else:
-                list(state["executor"].map(_fusion_pool.run, block_ids))
+                list(
+                    state["executor"].map(
+                        _fusion_pool.run, block_ids, chunksize=block_run
+                    )
+                )
             level = 0 if func is state["func"] else 1
             state["batches"].append((len(block_ids), time.time() - tb, level))
 
@@ -290,6 +297,17 @@ class MultiviewStitcherBackend(StitchBackend):
                     "n_batch": max(1, n_workers) * 8,
                 },
             )
+            if state["executor"] is not None:
+                # from the workers: what they actually ran (sampled once per
+                # call; several calls may land on one worker)
+                n = max(1, n_workers)
+                ws = list(state["executor"].map(_fusion_pool.worker_stats, range(n)))
+                state["worker"] = {
+                    "pids": len({w["pid"] for w in ws}),
+                    "tile_filtered_blocks": int(sum(w["filtered_blocks"] for w in ws)),
+                    "chunk_cache_hits": int(sum(w["hits"] for w in ws)),
+                    "chunk_cache_misses": int(sum(w["misses"] for w in ws)),
+                }
         finally:
             if state["executor"] is not None:
                 state["executor"].shutdown()
@@ -302,6 +320,9 @@ class MultiviewStitcherBackend(StitchBackend):
             "dispatch": dispatch,
             "diagonal_resampling": diag,
             "tile_filter": tile_filter,
+            "chunk_cache_mb": cache_mb,
+            "block_run": block_run,
+            "worker_stats": state.get("worker"),
             "tiles_per_block": state.get("tiles_per_block"),
             "empty_blocks": state.get("empty_blocks"),
             "start_method": parallel.start_method(),

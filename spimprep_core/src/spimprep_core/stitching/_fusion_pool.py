@@ -99,7 +99,7 @@ class _CupyxProxy:
         return getattr(self._cupyx, name)
 
 
-def init(func, backend="numpy", diagonal_resampling=False):
+def init(func, backend="numpy", diagonal_resampling=False, chunk_cache_mb=0):
     global _FUNC
     import dask
 
@@ -112,6 +112,9 @@ def init(func, backend="numpy", diagonal_resampling=False):
         disable_cupy_clear()
     if diagonal_resampling:
         use_diagonal_resampling()
+    from .base import set_chunk_cache
+
+    set_chunk_cache(chunk_cache_mb)
     _FUNC = func
     # the tiles' xarray/dask objects live for the whole pool; multiview-stitcher
     # calls gc.collect() after every block (cupy), which would walk them each time
@@ -127,6 +130,18 @@ def run(block_id):
 
 def noop(x):
     return x
+
+
+def worker_stats(_=None):
+    """What this worker ran: chunk cache hits/misses and tile-filtered blocks."""
+    import os
+
+    from .base import chunk_cache_stats
+
+    st = chunk_cache_stats()
+    st["pid"] = os.getpid()
+    st["filtered_blocks"] = len(getattr(_FUNC, "n_selected", []))
+    return st
 
 
 class TileFilteredFuseChunk:
