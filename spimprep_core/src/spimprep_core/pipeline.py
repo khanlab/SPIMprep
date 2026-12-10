@@ -9,8 +9,9 @@ WORK/
   flatcorr.zarr          flatfield-corrected tiles (3D chunks)
   affines.npz            registration affines (tile_<i>, 4x4 world zyx)
   tilegains.npz          per-tile intensity gains
-  qc/                    channelscores.json, registration.json, tilegains.json,
-                         fusionstats.json
+  qc/                    import.json, channelscores.json, registration.json,
+                         tilegains.json, fusionstats.json, timings.json,
+                         summary.json (automatic checks, see spimprep_core.qc)
   fused.ome.zarr         fused image, when only Imaris output was asked for
                          (deleted once the .ims is written)
   ims_staging/           .ims being written (imaris.staging_dir: work)
@@ -22,8 +23,11 @@ the output path (without suffix) gets both suffixes.
 
 from __future__ import annotations
 
+import contextlib
+import json
 import logging
 import shutil
+import sys
 import time
 from pathlib import Path
 
@@ -40,6 +44,47 @@ from .steps.register import register as register_step
 log = logging.getLogger("spimprep")
 
 
+TIMINGS_JSON = "qc/timings.json"
+
+
+def _peak_rss_mb() -> dict:
+    """Peak resident memory (MB) of this process and of its finished children
+    (worker pools); empty where the resource module is missing (Windows)."""
+    try:
+        import resource
+    except ImportError:
+        return {}
+    unit = 1 / 1024**2 if sys.platform == "darwin" else 1 / 1024  # bytes / KB
+    return {
+        "self": round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * unit),
+        "children": round(
+            resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss * unit
+        ),
+    }
+
+
+@contextlib.contextmanager
+def timed_step(work, name: str):
+    """Record the wall time (and peak memory so far) of a step in
+    WORK/qc/timings.json (the QC report's step timings); a rerun of a step
+    replaces its entry."""
+    t0 = time.time()
+    start = time.strftime("%Y-%m-%dT%H:%M:%S")
+    yield
+    path = Path(work) / TIMINGS_JSON
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        steps = json.loads(path.read_text()) if path.exists() else {}
+    except ValueError:
+        steps = {}
+    steps[name] = dict(
+        seconds=round(time.time() - t0, 1),
+        started=start,
+        peak_rss_mb=_peak_rss_mb(),
+    )
+    path.write_text(json.dumps(steps, indent=1))
+
+
 def _prepare(cfg: dict, work) -> None:
     parallel.set_start_method(cfg.get("start_method", "auto"))
     config_mod.save(cfg, work)
@@ -47,7 +92,8 @@ def _prepare(cfg: dict, work) -> None:
 
 def run_import(src_dir, work, cfg: dict):
     _prepare(cfg, work)
-    return import_tiles(src_dir, work, cfg)
+    with timed_step(work, "import"):
+        return import_tiles(src_dir, work, cfg)
 
 
 def run_flatfield(work, cfg: dict, fit: bool = True, apply: bool = True):
@@ -56,14 +102,17 @@ def run_flatfield(work, cfg: dict, fit: bool = True, apply: bool = True):
         log.info("flatfield correction disabled")
         return None
     if fit:
-        flatfield_step.fit(work, cfg)
+        with timed_step(work, "flatfield fit"):
+            flatfield_step.fit(work, cfg)
     if apply:
-        flatfield_step.apply(work, cfg)
+        with timed_step(work, "flatfield apply"):
+            flatfield_step.apply(work, cfg)
 
 
 def run_register(work, cfg: dict):
     _prepare(cfg, work)
-    return register_step(work, cfg)
+    with timed_step(work, "register"):
+        return register_step(work, cfg)
 
 
 FORMATS = ("ome_zarr", "imaris")
@@ -154,21 +203,42 @@ def run_fuse(work, out_path, cfg: dict, formats=None) -> dict:
     _prepare(cfg, work)
     paths = output_paths(out_path, formats)
     zarr_out = paths.get("ome_zarr", Path(work) / FUSED_WORK_ZARR)
-    stats = fuse_step(work, zarr_out, cfg)
+    with timed_step(work, "fuse"):
+        stats = fuse_step(work, zarr_out, cfg)
     if "imaris" in paths:
         t0 = time.time()
         log.info("writing %s", paths["imaris"])
-        write_imaris(
-            zarr_out,
-            paths["imaris"],
-            cfg,
-            channels=TileLayout.load(work).channels,
-            work=work,
-        )
+        with timed_step(work, "imaris"):
+            write_imaris(
+                zarr_out,
+                paths["imaris"],
+                cfg,
+                channels=TileLayout.load(work).channels,
+                work=work,
+            )
         stats["imaris_seconds"] = round(time.time() - t0, 1)
         if "ome_zarr" not in paths:
             shutil.rmtree(zarr_out, ignore_errors=True)
+    # where the outputs went (the QC report reads the fused image from there)
+    stats["outputs"] = {k: str(Path(v).resolve()) for k, v in paths.items()}
+    fs = Path(work) / "qc" / "fusionstats.json"
+    fs.write_text(json.dumps(stats, indent=1))
     return stats
+
+
+def default_report_path(out_path) -> Path:
+    stem, _ = _split_suffix(out_path)
+    return stem.with_name(stem.name + "_qc.html")
+
+
+def run_qc(work, report=None, cfg: dict | None = None, fused=None, title=None) -> dict:
+    """Automatic checks (WORK/qc/summary.json) and the HTML report (default
+    WORK/qc/report.html; report=False: checks only). Returns the summary."""
+    from . import qc
+
+    cfg = cfg if cfg is not None else config_mod.load(work=work)
+    with timed_step(work, "qc"):
+        return qc.run(work, report=report, cfg=cfg, fused=fused, title=title)
 
 
 def run_convert(zarr_path, ims_path, cfg: dict, channels=None, colors=None, level=0):
@@ -201,12 +271,19 @@ def run_all(
     work = Path(work) if work else default_work_dir(out_path)
     t0 = time.time()
     timings = {}
-    for name, fn in (
+    (work / TIMINGS_JSON).unlink(missing_ok=True)  # a fresh run
+    steps = [
         ("import", lambda: run_import(src_dir, work, cfg)),
         ("flatfield", lambda: run_flatfield(work, cfg)),
         ("register", lambda: run_register(work, cfg)),
         ("fuse", lambda: run_fuse(work, out_path, cfg, formats)),
-    ):
+    ]
+    qcfg = cfg.get("qc") or {}
+    if qcfg.get("enabled", True):
+        report = default_report_path(out_path) if qcfg.get("report", True) else False
+        title = _split_suffix(out_path)[0].name
+        steps.append(("qc", lambda: run_qc(work, report, cfg, title=title)))
+    for name, fn in steps:
         ts = time.time()
         log.info("=== %s", name)
         fn()

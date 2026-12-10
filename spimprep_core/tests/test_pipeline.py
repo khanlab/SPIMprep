@@ -23,18 +23,6 @@ def best_ncc(a, b, max_shift=4):
     return best_shift_ncc(a.astype(np.float32), b.astype(np.float32), max_shift)
 
 
-@pytest.fixture(scope="module")
-def run_dirs(synthetic, tmp_path_factory):
-    from conftest import small_cfg
-
-    src, truth = synthetic
-    root = tmp_path_factory.mktemp("run")
-    work, out = root / "work", root / "out.ome.zarr"
-    cfg = small_cfg()
-    pipeline.run_all(src, out, cfg, work=work)
-    return work, out, truth
-
-
 def test_outputs_exist(run_dirs):
     work, out, _ = run_dirs
     for p in (

@@ -16,6 +16,7 @@ dependencies = [
     "dask>=2024.1",
     "zarr>=3.0.8,<4",
     "h5py>=3.8",
+    "pillow>=9",
     "tifffile>=2024.1",
     "xmltodict>=0.13",
     "scikit-image>=0.21",
