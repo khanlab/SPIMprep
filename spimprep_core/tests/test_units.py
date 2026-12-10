@@ -222,3 +222,43 @@ def test_level1_downsample_matches_multiview_stitcher(factors):
                 )
                 out[dst] = ds
     np.testing.assert_array_equal(out, ref)
+
+
+def test_provenance_helpers(tmp_path, monkeypatch):
+    from spimprep_core import provenance
+
+    (tmp_path / "a.tif").write_bytes(b"x" * 10)
+    (tmp_path / "b.tif").write_bytes(b"y" * 5)
+    inp = provenance.input_listing(tmp_path, ["a.tif", "b.tif", "missing.tif"])
+    assert inp["n_files"] == 3
+    assert inp["total_bytes"] == 15
+    assert inp["files"][2] == {"name": "missing.tif", "size": None}
+
+    host = provenance.host_info()
+    assert host["cpus_available"] >= 1 and host["python"]
+    assert provenance.version_string().startswith(provenance.__version__)
+
+    work = tmp_path / "work"
+    with provenance.step(work, "a", {"k": 1}):
+        pass
+    doc = provenance.record_step(work, "b", None, provenance.now(), 1.25, x=2)
+    assert [s["step"] for s in doc["steps"]] == ["a", "b"]
+    assert doc["config"] == {"k": 1}  # kept when a step passes no config
+    assert doc["steps"][1]["x"] == 2 and doc["steps"][1]["seconds"] == 1.2
+    summ = provenance.summary(provenance.output_record(doc))
+    assert summ["Steps"].startswith("a 0s, b 1s")
+    assert all(isinstance(v, str) for v in summ.values())
+
+    # a failed step is not recorded
+    with pytest.raises(RuntimeError):
+        with provenance.step(work, "c", None):
+            raise RuntimeError
+    assert len(provenance.load(work)["steps"]) == 2
+
+
+def test_version_single_source():
+    import importlib.metadata
+
+    import spimprep_core
+
+    assert importlib.metadata.version("spimprep-core") == spimprep_core.__version__

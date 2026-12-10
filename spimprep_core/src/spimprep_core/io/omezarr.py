@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import zarr
 
 
@@ -51,3 +53,14 @@ def finalize_ome_zarr(path, channels: list, cfg: dict) -> None:
     if cfg.get("xyz_orientation"):
         attrs["xyz_orientation"] = str(cfg["xyz_orientation"])
     group.attrs.update(attrs)
+
+
+def write_provenance(path, record: dict) -> None:
+    """Store the provenance record in the root attributes (``spimprep``)."""
+    group = zarr.open_group(str(path), mode="a")
+    group.attrs["spimprep"] = json.loads(json.dumps(record, default=str))
+
+
+def read_provenance(path) -> dict | None:
+    attrs = dict(zarr.open_group(str(path), mode="r").attrs)
+    return attrs.get("spimprep")
