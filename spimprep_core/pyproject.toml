@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "spimprep-core"
 version = "0.1.0"
-description = "Standalone SPIMprep: Blaze lightsheet tiles to a stitched, flatfield-corrected OME-Zarr (no Snakemake)"
+description = "Standalone SPIMprep: Blaze lightsheet tiles to a stitched, flatfield-corrected OME-Zarr or Imaris file (no Snakemake)"
 readme = "README.md"
 license = { text = "MIT" }
 authors = [{ name = "Khan Lab" }]
@@ -15,6 +15,7 @@ dependencies = [
     "numpy>=1.24",
     "dask>=2024.1",
     "zarr>=3.0.8,<4",
+    "h5py>=3.8",
     "tifffile>=2024.1",
     "xmltodict>=0.13",
     "scikit-image>=0.21",

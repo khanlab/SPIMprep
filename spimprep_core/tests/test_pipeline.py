@@ -158,3 +158,46 @@ def test_cli_steps_spawn(synthetic, tmp_path):
     g = zarr.open_group(str(out), mode="r")
     assert g["0"].shape[1] == 2
     assert g["0"][0, 0].max() > 0
+
+
+def test_fuse_imaris_outputs(run_dirs, tmp_path):
+    """--format both: .ome.zarr + .ims with the same level 0; .ims only: the
+    work-dir OME-Zarr is removed."""
+    import h5py
+
+    work, out, _ = run_dirs
+    common = ["--set", "fusion.backend=numpy", "--ims-workers", "2"]
+    base = tmp_path / "both"
+    assert (
+        cli.main(
+            [
+                "fuse",
+                str(work),
+                str(base),
+                "--format",
+                "ome_zarr",
+                "--format",
+                "imaris",
+                *common,
+            ]
+        )
+        == 0
+    )
+    zarr_out = tmp_path / "both.ome.zarr"
+    fused = zarr.open_group(str(zarr_out), mode="r")["0"][0]  # (t, c, z, y, x)
+    with h5py.File(tmp_path / "both.ims", "r") as f:
+        for c in range(fused.shape[0]):
+            d = f[f"DataSet/ResolutionLevel 0/TimePoint 0/Channel {c}/Data"]
+            z, y, x = fused.shape[1:]
+            np.testing.assert_array_equal(d[:z, :y, :x], fused[c])
+        names = [
+            f[f"DataSetInfo/Channel {c}"].attrs["Name"].tobytes().decode()
+            for c in range(fused.shape[0])
+        ]
+        assert names == ["Abeta", "PI"]
+
+    only = tmp_path / "only.ims"
+    assert cli.main(["fuse", str(work), str(only), *common]) == 0
+    assert only.exists()
+    assert not (tmp_path / "only.ome.zarr").exists()
+    assert not (work / pipeline.FUSED_WORK_ZARR).exists()
