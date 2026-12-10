@@ -105,9 +105,7 @@ def _compare_channel(a, b, c, box_a, box_b, z_step, block):
     (za, ya, xa), (zb, yb, xb) = box_a, box_b
     nz, ny = za.stop - za.start, ya.stop - ya.start
     bz, by = block
-    integer = np.issubdtype(a.dtype, np.integer) and np.issubdtype(
-        b.dtype, np.integer
-    )
+    integer = np.issubdtype(a.dtype, np.integer) and np.issubdtype(b.dtype, np.integer)
 
     def slabs():
         for z0 in range(0, nz, bz):
@@ -211,9 +209,7 @@ def compare_ome_zarr(
     ]
     block = _block_shape(a, int(n[0]), int(n[1]), int(n[2]), z_step, slab_mb << 20)
     for c in range(_n_channels(a)):
-        out["channels"].append(
-            _compare_channel(a, b, c, box_a, box_b, z_step, block)
-        )
+        out["channels"].append(_compare_channel(a, b, c, box_a, box_b, z_step, block))
     return out
 
 
