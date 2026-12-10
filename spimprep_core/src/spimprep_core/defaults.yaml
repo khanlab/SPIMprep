@@ -24,6 +24,9 @@ flatfield:
   device: auto # BaSiC (pytorch) device: auto, cuda, mps or cpu
   downsample: 4 # block-average sampled planes before fitting
   out_chunks: [256, 256, 256] # zyx chunks of the corrected tiles (fusion input)
+  # blosc codec of the corrected tiles: {cname, clevel, shuffle}
+  # (shuffle: noshuffle, shuffle or bitshuffle)
+  compressor: {cname: lz4, clevel: 5, shuffle: bitshuffle}
   fitting_opts:
     get_darkfield: false
     working_size: tile # tile: the sampled planes' own shape; or an int / [y, x]
@@ -75,9 +78,16 @@ fusion:
   # input chunks, so a run of blocks hits the chunk cache); auto: 4 with the
   # cache, else 1
   block_run: auto
+  # pyramid level 1: workers (each fusion task fuses the 2x2x2 blocks of one
+  # level-1 chunk and writes it, so level 0 is not read back) or mvs
+  # (multiview-stitcher builds it from level 0 afterwards). Same voxels.
+  pyramid_level1: workers
 
 ome_zarr:
   ngff_version: "0.4"
+  # output chunk compressor (numcodecs config), e.g. {id: zstd, level: 1} or
+  # {id: blosc, cname: lz4, clevel: 5, shuffle: 1}; null: zarr's default (zstd)
+  compressor: null
   xyz_orientation: RPI
   omero:
     default_color: FFFFFF

@@ -262,3 +262,36 @@ def test_fusion_workers_use_tile_filter_and_cache(run_dirs, tmp_path):
     assert ws["pids"] >= 1
     assert ws["tile_filtered_blocks"] > 0
     assert ws["chunk_cache_hits"] > 0
+
+
+def test_pyramid_level1_in_workers_matches_multiview_stitcher(run_dirs, tmp_path):
+    """Writing level 1 from the fusion workers gives the same store (all
+    levels, chunking and metadata) as multiview-stitcher's pyramid."""
+    work, _, _ = run_dirs
+    outs = {}
+    for mode in ("mvs", "workers"):
+        outs[mode] = tmp_path / f"{mode}.ome.zarr"
+        args = [
+            "fuse",
+            str(work),
+            str(outs[mode]),
+            "--set",
+            "fusion.backend=numpy",
+            "--set",
+            f"fusion.pyramid_level1={mode}",
+            "--set",
+            "fusion.tile_filter=true",
+            "-j",
+            "2",
+        ]
+        assert cli.main(args) == 0
+        stats = json.loads((work / "qc" / "fusionstats.json").read_text())
+        assert stats["pyramid_level1"] == mode
+    a = zarr.open_group(str(outs["mvs"]), mode="r")
+    b = zarr.open_group(str(outs["workers"]), mode="r")
+    assert dict(a.attrs) == dict(b.attrs)
+    levels = [d["path"] for d in a.attrs["multiscales"][0]["datasets"]]
+    assert len(levels) >= 2
+    for lv in levels:
+        assert a[lv].shape == b[lv].shape and a[lv].chunks == b[lv].chunks
+        np.testing.assert_array_equal(a[lv][:], b[lv][:])

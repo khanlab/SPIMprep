@@ -31,7 +31,11 @@ def fuse(work, out_path, cfg: dict) -> dict:
         affines = None
     if use_gains:
         log.info("applying tile gains from %s", gains_npz)
-    fopts = dict(cfg["fusion"], ngff_version=cfg["ome_zarr"].get("ngff_version", "0.4"))
+    fopts = dict(
+        cfg["fusion"],
+        ngff_version=cfg["ome_zarr"].get("ngff_version", "0.4"),
+        output_compressor=cfg["ome_zarr"].get("compressor"),
+    )
     backend = get_backend(cfg["registration"].get("backend", "multiview-stitcher"))
     stats = backend.fuse(tiles, affines, str(out_path), fopts, n_workers(cfg))
     finalize_ome_zarr(out_path, layout.channels, cfg["ome_zarr"])

@@ -187,3 +187,38 @@ def test_spawn_pool_limits_threads_and_runs_initializer(monkeypatch):
     # a single-worker pool is not limited (e.g. the BaSiC fit on CPU)
     with parallel.pool(1, start_method="spawn") as ex:
         assert ex.submit(_worker_env).result()[0] is None
+
+
+@pytest.mark.parametrize("factors", [(2, 2, 2), (1, 2, 2), (2, 1, 2)])
+def test_level1_downsample_matches_multiview_stitcher(factors):
+    """The worker-side level-1 downsample equals multiview-stitcher's pyramid
+    (dask coarsen of mean cast to the dtype, trim_excess), block by block,
+    including odd array sizes."""
+    import dask.array as da
+    from multiview_stitcher.ngff_utils import mean_dtype
+
+    from spimprep_core.stitching._fusion_pool import downsample
+
+    rng = np.random.default_rng(1)
+    full = rng.integers(0, 65535, (1, 2, 37, 45, 29)).astype(np.uint16)
+    ref = da.coarsen(
+        mean_dtype,
+        da.from_array(full),
+        axes={0: 1, 1: 1, 2: factors[0], 3: factors[1], 4: factors[2]},
+        trim_excess=True,
+    ).compute()
+    chunk = 16
+    out = np.zeros_like(ref)
+    for z in range(0, 37, chunk):
+        for y in range(0, 45, chunk):
+            for x in range(0, 29, chunk):
+                region = (slice(0, 1), slice(0, 2)) + tuple(
+                    slice(a, min(a + chunk, n)) for a, n in zip((z, y, x), (37, 45, 29))
+                )
+                ds = downsample(full[region], region, full.shape, factors)
+                dst = (slice(0, 1), slice(0, 2)) + tuple(
+                    slice(r.start // f, r.start // f + s)
+                    for r, f, s in zip(region[2:], factors, ds.shape[2:])
+                )
+                out[dst] = ds
+    np.testing.assert_array_equal(out, ref)

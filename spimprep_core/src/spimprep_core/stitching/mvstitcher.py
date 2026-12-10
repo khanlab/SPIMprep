@@ -214,6 +214,9 @@ class MultiviewStitcherBackend(StitchBackend):
         if block_run in (None, "auto"):
             block_run = 4 if cache_mb > 0 else 1
         block_run = max(1, int(block_run))
+        # pyramid level 1 written by the fusion workers from the blocks they
+        # fuse (no read-back of level 0); "mvs": multiview-stitcher's pyramid
+        level1 = str(opts.get("pyramid_level1", "workers"))
         chunk = opts.get("output_chunksize") or {"z": 256, "y": 256, "x": 256}
         output_chunksize = {d: int(chunk[d]) for d in ("z", "y", "x")}
 
@@ -227,7 +230,13 @@ class MultiviewStitcherBackend(StitchBackend):
             dict(osp["spacing"]),
         )
 
-        state = {"executor": None, "func": None, "batches": [], "pool_s": 0.0}
+        state = {
+            "executor": None,
+            "func": None,
+            "batches": [],
+            "pool_s": 0.0,
+            "capture": False,
+        }
         bboxes = _fusion_pool.tile_bboxes(
             tiles.origins,
             tiles.spacing,
@@ -248,13 +257,13 @@ class MultiviewStitcherBackend(StitchBackend):
                 state["tiles_per_block"] = round(float(np.mean(n_sel)), 2)
                 state["empty_blocks"] = int(np.sum(np.asarray(n_sel) == 0))
             if n_workers <= 1:
-                _fusion_pool.init(wfunc, backend, diag, cache_mb)
+                _fusion_pool.init(wfunc, backend, diag, cache_mb, state["capture"])
                 state["executor"] = ThreadPoolExecutor(1)
             elif dispatch == "initializer":
                 state["executor"] = parallel.pool(
                     n_workers,
                     initializer=_fusion_pool.init,
-                    initargs=(wfunc, backend, diag, cache_mb),
+                    initargs=(wfunc, backend, diag, cache_mb, state["capture"]),
                 )
             else:
                 state["executor"] = parallel.pool(
@@ -289,23 +298,44 @@ class MultiviewStitcherBackend(StitchBackend):
             state["batches"].append((len(block_ids), time.time() - tb, level))
 
         t0 = time.time()
+        ngff = str(opts.get("ngff_version", "0.4"))
+        batch_options = {"batch_func": batch_func, "n_batch": max(1, n_workers) * 8}
+        zkw = output_zarr_kwargs(ngff, opts.get("output_compressor"))
+        grouped = (
+            level1 == "workers"
+            and dispatch == "initializer"
+            and _level1_factors(osp) is not None
+        )
         try:
-            fusion.fuse(
-                sims,
-                transform_key=REGISTERED_KEY,
-                output_stack_properties=osp,
-                output_chunksize=output_chunksize,
-                backend=backend,
-                output_zarr_url=str(out_path),
-                zarr_options={
-                    "ome_zarr": True,
-                    "ngff_version": str(opts.get("ngff_version", "0.4")),
-                },
-                batch_options={
-                    "batch_func": batch_func,
-                    "n_batch": max(1, n_workers) * 8,
-                },
-            )
+            if grouped:
+                state["capture"] = True
+                _fuse_with_level1(
+                    sims,
+                    osp,
+                    output_chunksize,
+                    backend,
+                    str(out_path),
+                    ngff,
+                    state,
+                    start_pool,
+                    batch_options,
+                    zkw,
+                )
+            else:
+                fusion.fuse(
+                    sims,
+                    transform_key=REGISTERED_KEY,
+                    output_stack_properties=osp,
+                    output_chunksize=output_chunksize,
+                    backend=backend,
+                    output_zarr_url=str(out_path),
+                    zarr_options={
+                        "ome_zarr": True,
+                        "ngff_version": ngff,
+                        "zarr_array_creation_kwargs": dict(zkw),
+                    },
+                    batch_options=batch_options,
+                )
             if state["executor"] is not None:
                 # from the workers: what they actually ran (sampled once per
                 # call; several calls may land on one worker)
@@ -331,6 +361,7 @@ class MultiviewStitcherBackend(StitchBackend):
             "tile_filter": tile_filter,
             "chunk_cache_mb": cache_mb,
             "block_run": block_run,
+            "pyramid_level1": "workers" if grouped else "mvs",
             "worker_stats": state.get("worker"),
             "tiles_per_block": state.get("tiles_per_block"),
             "empty_blocks": state.get("empty_blocks"),
@@ -347,6 +378,157 @@ class MultiviewStitcherBackend(StitchBackend):
         }
         log.info("fusion (%s, %d workers) took %.1fs", backend, n_workers, elapsed)
         return stats
+
+
+def output_zarr_kwargs(ngff: str, compressor=None) -> dict:
+    """zarr array creation kwargs for the fused OME-Zarr levels: the NGFF
+    version's (zarr v2 for 0.4) plus an optional compressor, a numcodecs
+    config such as {"id": "zstd", "level": 1} or {"id": "blosc", "cname":
+    "lz4", "clevel": 5, "shuffle": 1} (None: zarr's default, zstd)."""
+    from multiview_stitcher import ngff_utils
+
+    zkw = ngff_utils.update_zarr_array_creation_kwargs_for_ngff_version(ngff, None)
+    if compressor:
+        import numcodecs
+
+        if str(ngff) != "0.4":
+            raise ValueError("ome_zarr.compressor is only supported for NGFF 0.4")
+        zkw["compressor"] = numcodecs.get_codec(dict(compressor))
+    return zkw
+
+
+def _level1_factors(osp):
+    """multiview-stitcher's level-1 downscale factors (z, y, x) if each is 1 or
+    2 (then a level-1 chunk is made of whole level-0 blocks), else None."""
+    from multiview_stitcher import msi_utils
+
+    shape = {d: int(osp["shape"][d]) for d in ("z", "y", "x")}
+    _, rel, _ = msi_utils.calc_resolution_levels(shape)
+    if len(rel) < 2:
+        return None
+    f = tuple(int(rel[1][d]) for d in ("z", "y", "x"))
+    return f if all(x in (1, 2) for x in f) and max(f) == 2 else None
+
+
+def _fuse_with_level1(
+    sims,
+    osp,
+    output_chunksize,
+    backend,
+    out_path,
+    ngff,
+    state,
+    start_pool,
+    batch_options,
+    zkw,
+):
+    """Level 0 like multiview-stitcher's fuse(output_zarr_url=...), but each
+    task fuses the 2x2x2 level-0 blocks of one level-1 chunk and writes that
+    chunk (_fusion_pool.run_group); the rest of the pyramid and the metadata
+    are then written by multiview-stitcher, which keeps the existing levels."""
+    import itertools
+    import os
+    import shutil
+
+    import dask.array as da
+    import zarr
+    from multiview_stitcher import ngff_utils
+    from multiview_stitcher import spatial_image_utils as si_utils
+    from multiview_stitcher.fusion import _core
+
+    if os.path.exists(out_path):
+        shutil.rmtree(out_path)
+    store0 = os.path.join(out_path, "0")
+    # the per-chunk arguments multiview-stitcher's fuse() passes (its defaults)
+    fuse_kwargs = {
+        "images": sims,
+        "transform_key": REGISTERED_KEY,
+        "fusion_func": _core.weighted_average_fusion,
+        "fusion_func_kwargs": None,
+        "weights_func": None,
+        "weights_func_kwargs": None,
+        "output_spacing": None,
+        "output_stack_mode": "union",
+        "output_origin": None,
+        "output_shape": None,
+        "output_stack_properties": osp,
+        "output_chunksize": output_chunksize,
+        "overlap_in_pixels": None,
+        "trim_overlap": True,
+        "interpolation_order": 1,
+        "blending_widths": None,
+        "backend": backend,
+    }
+    info = _core.prepare_block_fusion(
+        store0,
+        fuse_kwargs=fuse_kwargs,
+        zarr_array_creation_kwargs=dict(zkw),
+        verbose=False,
+    )
+    func, nblocks = info["func"], [int(n) for n in info["nblocks"]]
+    osp = info["output_stack_properties"]
+    start_pool(func)
+
+    l0 = zarr.open_array(store0, mode="r")
+    shape0 = tuple(l0.shape)
+    # multiview-stitcher's pyramid levels use the level-0 dask chunks, i.e.
+    # the zarr chunks clipped to the array shape
+    chunks0 = tuple(min(c, n) for c, n in zip(l0.chunks, shape0))
+    n_ns = len(shape0) - 3
+    factors = _level1_factors(osp)
+    shape1 = shape0[:n_ns] + tuple(s // f for s, f in zip(shape0[n_ns:], factors))
+    store1 = os.path.join(out_path, "1")
+    zarr.open(
+        store1,
+        shape=shape1,
+        chunks=chunks0,
+        dtype=l0.dtype,
+        config={"write_empty_chunks": True},
+        fill_value=0,
+        mode="w",
+        **dict(zkw),
+    )
+    tasks = []
+    for ns in np.ndindex(*nblocks[:n_ns]):
+        # groups cover every level-0 block (a last block of 1 voxel only
+        # contributes to level 0)
+        for k in np.ndindex(*[-(-n // f) for n, f in zip(nblocks[n_ns:], factors)]):
+            members = [
+                ns + tuple(f * ki + di for ki, di, f in zip(k, d, factors))
+                for d in itertools.product(*[range(f) for f in factors])
+                if all(
+                    f * ki + di < n
+                    for ki, di, f, n in zip(k, d, factors, nblocks[n_ns:])
+                )
+            ]
+            region1 = tuple(slice(i, i + 1) for i in ns) + tuple(
+                slice(min(ki * c, s1), min((ki + 1) * c, s1))
+                for ki, c, s1 in zip(k, chunks0[n_ns:], shape1[n_ns:])
+            )
+            tasks.append((members, store1, region1, shape0, factors))
+    tb = time.time()
+    n_done = sum(state["executor"].map(_fusion_pool.run_group, tasks))
+    state["batches"].append((n_done, time.time() - tb, 0))
+    log.info("level 0 and 1: %d blocks in %.1fs", n_done, time.time() - tb)
+
+    fused = si_utils.get_sim_from_array(
+        array=da.from_zarr(store0),
+        dims=list(sims[0].dims),
+        transform_key=REGISTERED_KEY,
+        scale=osp["spacing"],
+        translation=osp["origin"],
+        c_coords=sims[0].coords["c"].values,
+        t_coords=sims[0].coords["t"].values,
+    )
+    ngff_utils.copy_ngff_time_transform(sims[0], fused)
+    ngff_utils.write_sim_to_ome_zarr(
+        fused,
+        output_zarr_url=out_path,
+        overwrite=False,
+        batch_options=batch_options,
+        zarr_array_creation_kwargs=dict(zkw),
+        ngff_version=ngff,
+    )
 
 
 register_backend(MultiviewStitcherBackend.name, MultiviewStitcherBackend)
