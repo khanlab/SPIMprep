@@ -200,6 +200,7 @@ class MultiviewStitcherBackend(StitchBackend):
         else:
             _fusion_pool.disable_cupy_clear()
         dispatch = opts.get("dispatch", "initializer")
+        diag = bool(opts.get("diagonal_resampling", True))
         chunk = opts.get("output_chunksize") or {"z": 256, "y": 256, "x": 256}
         output_chunksize = {d: int(chunk[d]) for d in ("z", "y", "x")}
 
@@ -218,15 +219,19 @@ class MultiviewStitcherBackend(StitchBackend):
         def start_pool(func):
             tp = time.time()
             if n_workers <= 1:
-                _fusion_pool.init(func, backend)
+                _fusion_pool.init(func, backend, diag)
                 state["executor"] = ThreadPoolExecutor(1)
             elif dispatch == "initializer":
                 state["executor"] = parallel.pool(
-                    n_workers, initializer=_fusion_pool.init, initargs=(func, backend)
+                    n_workers,
+                    initializer=_fusion_pool.init,
+                    initargs=(func, backend, diag),
                 )
             else:
                 state["executor"] = parallel.pool(
-                    n_workers, initializer=_fusion_pool.init, initargs=(None, backend)
+                    n_workers,
+                    initializer=_fusion_pool.init,
+                    initargs=(None, backend, diag),
                 )
             list(state["executor"].map(_fusion_pool.noop, range(max(1, n_workers))))
             state["func"] = func
@@ -278,6 +283,7 @@ class MultiviewStitcherBackend(StitchBackend):
             "backend": backend,
             "n_workers": n_workers,
             "dispatch": dispatch,
+            "diagonal_resampling": diag,
             "start_method": parallel.start_method(),
             "n_tiles": tiles.n_tiles,
             "output_shape_czyx": [len(tiles.channels)] + shape,

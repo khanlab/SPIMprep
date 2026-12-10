@@ -85,6 +85,11 @@ def main(argv=None):
     ap.add_argument("--out", help="JSON summary")
     ap.add_argument("--pstats", help="save raw cProfile stats here")
     ap.add_argument("--top", type=int, default=35)
+    ap.add_argument(
+        "--full-matrix",
+        action="store_true",
+        help="do not use the diagonal (1-D matrix) resampling path",
+    )
     a = ap.parse_args(argv)
 
     import dask
@@ -105,6 +110,8 @@ def main(argv=None):
     else:
         _fusion_pool.disable_cupy_clear()
     _fusion_pool.quiet_warnings()
+    if not a.full_matrix:
+        _fusion_pool.use_diagonal_resampling()
     dask.config.set(scheduler="single-threaded")
 
     t0 = time.time()

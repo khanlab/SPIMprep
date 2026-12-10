@@ -61,6 +61,9 @@ fusion:
   n_workers: auto # auto: 32 on GPU, one per worker otherwise
   output_chunksize: {z: 256, y: 256, x: 256}
   dispatch: initializer # initializer (fuse function sent once per worker) or per_task
+  # resample with the faster 1-D (diagonal) matrix path when the transform has
+  # no rotation/shear (identical results)
+  diagonal_resampling: true
 
 ome_zarr:
   ngff_version: "0.4"
