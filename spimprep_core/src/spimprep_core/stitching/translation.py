@@ -253,10 +253,20 @@ class TranslationFuser:
     def fuse_block(self, c, J0, J1):
         """Fused output voxels J0:J1 (zyx) of channel c, (z, y, x) in the input
         dtype, or None if no tile overlaps."""
-        if self.backend == "cupy":
-            import cupy as xp
-        else:
-            xp = np
+        if self.backend != "cupy":
+            return self._fuse_block(np, c, J0, J1)
+        import cupy
+
+        try:
+            out = self._fuse_block(cupy, c, J0, J1)
+            return None if out is None else cupy.asnumpy(out)
+        finally:
+            # 32 workers share one GPU: return each block's buffers (several
+            # 64-128 MB arrays per tile) instead of keeping them in this
+            # process's pool (multiview-stitcher does the same per block)
+            cupy.get_default_memory_pool().free_all_blocks()
+
+    def _fuse_block(self, xp, c, J0, J1):
         sel = self.tiles_for_block(J0, J1)
         L = J1 - J0
         Ox = self.out_origin + J0 * self.spacing  # block origin (um)
@@ -308,12 +318,11 @@ class TranslationFuser:
             wsum[box] += w
         wsum[wsum == 0] = 1
         acc = xp.zeros(tuple(L), xp.float32)
-        for box, v, w in parts:
+        for k, (box, v, w) in enumerate(parts):
             acc[box] += v * (w / wsum[box])
-        out = xp.nan_to_num(acc).astype(self.dtype)
-        if xp is not np:
-            out = xp.asnumpy(out)
-        return out
+            parts[k] = None  # free the tile's buffers as soon as it is added
+        del parts, wsum
+        return xp.nan_to_num(acc).astype(self.dtype)
 
     def __call__(self, block_id):
         from . import _fusion_pool
