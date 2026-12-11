@@ -1,31 +1,37 @@
 # Releasing spimprep-core
 
-Releases work as in khanlab/snakebids: a workflow you start by hand publishes
-the release that release-drafter has drafted, and the version comes from the
-git tag.
+You write and publish the release on GitHub; publishing it builds and uploads
+everything. The version comes from the git tag.
 
 - **Version:** [hatch-vcs](https://github.com/ofek/hatch-vcs) takes it from
   the newest `spimprep-core-v<version>` tag (the repository's other tags belong
   to the Snakemake pipeline). Nothing in the source holds a version number.
   Builds between releases get versions like `0.1.1.dev3+g1234abc`.
-- **Release notes:** release-drafter collects the merged PRs that change
-  `spimprep_core/` (`.github/release-drafter-spimprep-core.yml`). The PR
-  labels set the next version: `enhancement` or `breaking` bump the minor
-  version, anything else the patch version. Add `skip_changelog` to leave a PR
-  out of the notes.
+- **Draft:** after every push to `main`, release-drafter
+  (`spimprep_core_release_draft.yml`, config
+  `.github/release-drafter-spimprep-core.yml`) updates a draft release that
+  lists the merged PRs changing `spimprep_core/`. It proposes the next version
+  from their labels: `enhancement` or `breaking` bump the minor version,
+  anything else the patch version. Add `skip_changelog` to leave a PR out.
+- **Publish:** publishing a release whose tag starts with `spimprep-core-v`
+  starts `spimprep_core_release.yml`. Other releases in this repository don't.
 
 ## Steps
 
 1. If dependencies changed, update the lock files (see below) and run the tests.
-2. On GitHub: Actions → **spimprep-core release** → Run workflow, on `main`.
-   Leave *version* empty to use the version from the PR labels, or enter one
-   (e.g. `0.1.0` for the first release).
-3. The workflow then:
-   - publishes the release with tag `spimprep-core-v<version>`;
-   - builds the wheel and sdist, checks their version, attaches them and the
-     lock files to the release, and uploads them to PyPI;
+2. On GitHub, open Releases and edit the draft **spimprep-core X.Y.Z**:
+   - edit the notes as you like;
+   - to use another version, change both the tag (`spimprep-core-v0.1.0`) and
+     the title; the tag is created on `main` when you publish.
+3. Publish the release. The release workflow then:
+   - builds the wheel and sdist from the tag, checks that their version matches
+     it, attaches them and the lock files to the release, and uploads them to
+     PyPI;
    - builds the container and pushes `ghcr.io/khanlab/spimprep-core:<version>`
      and `:latest`.
+
+   The workflow doesn't change the release notes, and you can still edit them
+   afterwards.
 4. On the cluster, make the Apptainer image from the pushed container:
 
    ```
@@ -35,9 +41,11 @@ git tag.
    or build it without Docker from `deploy/apptainer.def` (see the comments
    there).
 
-If a job after the release fails (PyPI, container), fix the cause and re-run
-the failed jobs. Delete the release and its tag only if the release itself
-must change.
+A release made by hand (Releases → Draft a new release) works the same way, as
+long as its tag starts with `spimprep-core-v`.
+
+If a job fails (PyPI, container), fix the cause and re-run the failed jobs.
+Delete the release and its tag only if the release itself must change.
 
 ## One-time setup
 

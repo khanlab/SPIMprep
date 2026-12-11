@@ -1,0 +1,29 @@
+---
+# Keeps a draft release of spimprep-core up to date: after every push to main,
+# release-drafter lists the merged PRs that change spimprep_core/ and proposes
+# the next version from their labels (enhancement/breaking: minor, otherwise
+# patch). Edit the draft on GitHub (notes, version in the title and tag) and
+# publish it: that starts spimprep_core_release.yml. See
+# spimprep_core/RELEASING.md.
+name: spimprep-core release draft
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  draft:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create/update the draft release
+      pull-requests: read
+    steps:
+      - uses: release-drafter/release-drafter@v6
+        with:
+          config-name: release-drafter-spimprep-core.yml
+          commitish: main
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
