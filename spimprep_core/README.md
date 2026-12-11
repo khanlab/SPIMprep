@@ -234,44 +234,92 @@ stage, plus the last one (`done == total`). Pool workers write nothing:
 progress is counted in the main process. Separate step commands can share one
 file.
 
-### Local helper for the SPIM QC site
+### Use from the browser
 
-`spimprep serve` starts a small HTTP server on this computer (127.0.0.1 only)
-that the SPIM QC site can use to browse folders, read files, check an
-acquisition with spimprep's own reader, and start, follow and cancel
-`spimprep run`s. It prints a link that opens the site
-connected to it:
+The [SPIM QC raw tiles page](https://www.khanlab.ca/mind-spim-qc/stitch.html)
+can check an acquisition and stitch it with spimprep, through `spimprep serve`:
+a small helper that runs on the computer with the data (it only listens on
+127.0.0.1). Through it the page browses folders, reads tiles, checks an
+acquisition with spimprep's own reader, and starts, follows and cancels
+`spimprep run`s. Nothing is uploaded.
+
+**1. Start the helper** in a terminal on the computer with the data:
 
 ```
 $ spimprep serve
 spimprep serve: listening on http://127.0.0.1:8765 (only this computer)
 ...
+Open this link to connect (it holds this session's token; don't share it):
   https://www.khanlab.ca/mind-spim-qc/stitch.html#helper=127.0.0.1:8765&token=...
 ```
 
-- Every request needs that start's token (it is after `#` in the link, so it
-  never reaches the web server). Only the listed sites may call the helper
-  (`--allow-origin URL` adds one), and the Host header must be loopback.
-- Files are read-only. Access is unrestricted (all files you can read) unless
-  `--root DIR` (repeatable) restricts it.
-- The browser asks once for permission to reach apps on this device ("local
-  network access"); allow it.
-- Settings: `serve.yaml` with `port`, `allow_origins`, `roots`, `max_runs`,
-  `open_browser`, `site_url`. It is read system-wide (`/etc/spimprep/`,
-  `/Library/Application Support/spimprep/`, `%PROGRAMDATA%\spimprep\`), then
-  per user (`~/.config/spimprep/`, `~/Library/Application Support/spimprep/`,
-  `%APPDATA%\spimprep\`), then `--config FILE`, then flags.
-  `spimprep serve --print-config` shows the result.
-- On a remote workstation: run it there and forward the port
-  (`ssh -L 8765:127.0.0.1:8765 workstation`).
+Open the link (`--open` opens it for you). The page shows "Helper: spimprep
+… · N cores …" in its header. Keep the terminal open: closing it stops the
+helper. Runs go on when the browser tab closes; open the link again to see
+them. Ctrl+C asks before stopping active runs (they become `interrupted`);
+queued runs are queued again the next time the helper starts.
 
-- Runs: `max_runs` (default 1) at a time, the rest queued. Each is a
-  `spimprep run ... --events FILE` subprocess (no shell) of the same Python as
-  the helper. Records, events and output logs are kept per run in
-  `~/.local/state/spimprep/runs/<id>/` (`~/Library/Application Support/spimprep/runs/`,
-  `%LOCALAPPDATA%\spimprep\runs\`). Runs go on when the browser tab
-  closes. Ctrl+C asks before stopping active runs (they become `interrupted`);
-  queued runs are queued again when the helper starts next time.
+**2. Allow local network access, once.** Browsers ask before a website may
+talk to a program on your own computer. When asked, choose **Allow**. If it
+was blocked, or the page says it can't reach the helper:
+
+- Chrome: click the site-information icon at the left of the address bar,
+  open **Site settings**, set **Local network access** to **Allow**, then
+  reload.
+- Edge: click the icon at the left of the address bar, open **Permissions
+  for this site**, set **Local network access** to **Allow**, then reload.
+- Firefox: click the permissions icon at the left of the address bar and
+  remove the block on local network access (or allow it when asked), then
+  reload.
+
+Safari is not supported.
+
+**Security.** Every request needs the token of that start (it is after `#` in
+the link, so it never reaches the web server; every start makes a new one).
+Only the listed sites may call the helper (`--allow-origin URL` adds one), and
+the Host header must be loopback. Files are read-only; access is unrestricted
+(all files you can read) unless `--root DIR` (repeatable) restricts it.
+
+**Settings: `serve.yaml`.** Read system-wide (`/etc/spimprep/`,
+`/Library/Application Support/spimprep/`, `%PROGRAMDATA%\spimprep\`), then per
+user (`~/.config/spimprep/`, `~/Library/Application Support/spimprep/`,
+`%APPDATA%\spimprep\`), then `--config FILE`, then flags.
+`spimprep serve --print-config` shows the result and where each value came
+from. For example:
+
+```yaml
+port: 8765            # the next free port up to 8775 is used if it's taken
+roots: [D:\data, E:\]  # only these folders (default: all you can read)
+max_runs: 1           # runs at a time; the rest wait in a queue
+open_browser: true    # open the link when the helper starts
+allow_origins: []     # extra sites (added to the built-in list)
+site_url: https://www.khanlab.ca/mind-spim-qc/stitch.html
+```
+
+**Runs.** Each is a `spimprep run ... --events FILE` subprocess (no shell) of
+the same Python as the helper; the page shows the queue, the current step and
+progress, the log, the QC result and report, and opens the output in the
+viewer. Records, events and output logs are kept per run in
+`~/.local/state/spimprep/runs/<id>/` (`~/Library/Application Support/spimprep/runs/`,
+`%LOCALAPPDATA%\spimprep\runs\`).
+
+**Updates.** When a newer spimprep exists, the page offers to update it (not
+while runs are queued or running). The helper runs `spimprep update` and then
+exits; start `spimprep serve` again and open its new link. On Windows the
+update runs in a new window once the helper has exited.
+
+**On a remote workstation** (e.g. a lab computer next to the microscope, from
+your laptop): run the helper there and forward its port over ssh, then open
+the printed link on your laptop:
+
+```
+ssh -L 8765:127.0.0.1:8765 workstation   # then, in that session:
+spimprep serve
+```
+
+If port 8765 is taken on either side, use another one on both
+(`spimprep serve --port 8766`, `ssh -L 8766:127.0.0.1:8766 ...`) so the link
+matches.
 
 The API is in [docs/helper-api.md](docs/helper-api.md).
 

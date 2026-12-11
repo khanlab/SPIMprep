@@ -163,7 +163,7 @@ abilities are listed in `features` so the site can hide what isn't there.
 comes from `nvidia-smi` (no CUDA in the helper). `roots` is `null` when not
 restricted. `features` lists what this helper offers: `check` and `files`
 always, `imaris` when h5py is installed, `gpu` when there is an NVIDIA GPU and
-CuPy; `runs`; `update` once it is implemented.
+CuPy; `runs` and `update`.
 
 ### `GET /api/fs/roots`
 
@@ -353,11 +353,42 @@ URL.
 
 ### `GET /api/update`, `POST /api/update`
 
-`GET`: `{"installed": "0.1.0", "latest": "0.2.0", "command": ["uv", "tool", "upgrade", "spimprep-core"]}`
-(as `spimprep update --dry-run`). `POST` (`409` while runs are active):
-updates, then the helper exits with a message to start it again (on Windows
-it has to exit for the update to replace its files). The site then shows
-"restart `spimprep serve`".
+`GET` looks up the latest release on PyPI (as `spimprep update --dry-run`):
+
+```json
+{"installed": "0.1.0", "latest": "0.2.0", "update_available": true,
+ "install": "uv-tool", "pinned": false, "gpu": false,
+ "command": ["uv", "tool", "upgrade", "spimprep-core"],
+ "command_line": "uv tool upgrade spimprep-core",
+ "instructions": null, "replace_after_exit": false}
+```
+
+`latest` is `null` when PyPI can't be reached. `command` is `null` when
+there's nothing to run: up to date, or a container or source install
+(`instructions` then says what to do). The site shows the badge from
+`/api/version`'s cached `latest_version` and calls `GET /api/update` only
+when asked, since it contacts PyPI.
+
+`POST` (empty body) → `202` `{"state": "running", "version": "0.2.0",
+"command": [...], "message": "..."}`, then:
+
+- Linux, macOS and pip installs: the command runs in the helper; its output
+  goes to the helper's terminal and to `update.log` in the state folder. When
+  it succeeds the helper exits (about 2 s later, so the site can see it) with
+  "updated to 0.2.0. Start it again with: spimprep serve". When it fails the
+  helper keeps running and accepts runs again.
+- Windows with `uv tool`: the files of the running helper can't be replaced, so
+  the command runs in a new console window once the helper has exited
+  (`state` is `handed_off`).
+
+While the update runs, `GET` has a `job` (`state` `running` | `done` |
+`failed` | `handed_off`, `exit_code`, `error`, the last 4 kB of the `log`),
+and new runs and a second update get `409` `updating`. Refusals: `409`
+`runs_active` (with `active_runs`) while runs are queued or running, `409`
+`up_to_date`, `503` `offline`, `422` `cannot_update` (container or source
+install, with `instructions`), `422` `no_uv` (`uv` not on `PATH`). After a
+successful update the site asks the user to start `spimprep serve` again and
+open the link it prints (every start has a new token).
 
 ## Changes needed in the pipeline
 

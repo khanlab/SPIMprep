@@ -91,7 +91,7 @@ def has_module(name: str) -> bool:
 
 def features(gpu_list: list) -> list[str]:
     """Optional abilities of this helper (the site hides what isn't listed)."""
-    f = ["check", "files", "runs"]
+    f = ["check", "files", "runs", "update"]
     if has_module("h5py"):
         f.append("imaris")
     if gpu_list and has_module("cupy"):

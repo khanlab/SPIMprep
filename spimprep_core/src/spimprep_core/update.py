@@ -183,6 +183,62 @@ def instructions(inst: Install, version: str) -> str:
 # ---- spimprep update ------------------------------------------------------------
 
 
+def command_line(cmd: list[str]) -> str:
+    """How a command is shown to the user (cmd.exe quoting on Windows)."""
+    return subprocess.list2cmdline(cmd) if os.name == "nt" else _shell_join(cmd)
+
+
+def status(timeout: float = 5.0) -> dict:
+    """What ``spimprep update --dry-run`` would do, as data (for ``spimprep serve``).
+
+    ``latest`` is None when PyPI can't be reached; ``command`` is None when there
+    is nothing to run (up to date, or a container/source install: see
+    ``instructions``).
+    """
+    latest = latest_version(timeout)
+    if latest is not None:
+        _write_cache(latest)
+    inst = detect_install()
+    newer = latest is not None and is_newer(latest, __version__)
+    cmd = update_command(inst, latest) if newer else None
+    return {
+        "installed": __version__,
+        "latest": latest,
+        "update_available": newer,
+        "install": inst.kind,
+        "pinned": inst.pinned,
+        "gpu": inst.gpu,
+        "command": cmd,
+        "command_line": command_line(cmd) if cmd else None,
+        "instructions": (instructions(inst, latest) or None) if newer else None,
+        "replace_after_exit": os.name == "nt" and inst.kind == "uv-tool",
+    }
+
+
+def resolve(cmd: list[str]) -> list[str]:
+    """`uv` as a full path; LookupError when it isn't on PATH."""
+    if cmd[0] != "uv":
+        return cmd
+    uv = shutil.which("uv")
+    if uv is None:
+        raise LookupError("uv is not on PATH; run the update command where uv works")
+    return [uv, *cmd[1:]]
+
+
+def run_after_exit(cmd: list[str], delay_s: int = 3) -> None:
+    """Windows: run `cmd` in a new console window once this process has exited
+    (the files of a running spimprep can't be replaced)."""
+    script = (
+        f"timeout /t {int(delay_s)} /nobreak >nul & "
+        f"{subprocess.list2cmdline(cmd)} & pause"
+    )
+    subprocess.Popen(
+        ["cmd", "/c", script],
+        creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
+        close_fds=True,
+    )
+
+
 def run_update(check_only: bool = False, dry_run: bool = False) -> int:
     latest = latest_version()
     if latest is None:
@@ -200,27 +256,16 @@ def run_update(check_only: bool = False, dry_run: bool = False) -> int:
     if cmd is None:
         sys.stdout.write(instructions(inst, latest) + "\n")
         return 0
-    line = subprocess.list2cmdline(cmd) if os.name == "nt" else _shell_join(cmd)
-    sys.stdout.write(f"Running: {line}\n")
+    sys.stdout.write(f"Running: {command_line(cmd)}\n")
     if dry_run:
         return 0
-    if cmd[0] == "uv":
-        uv = shutil.which("uv")
-        if uv is None:
-            sys.stderr.write(
-                "uv is not on PATH; run the command above where uv works.\n"
-            )
-            return 1
-        cmd = [uv, *cmd[1:]]
+    try:
+        cmd = resolve(cmd)
+    except LookupError as e:
+        sys.stderr.write(f"{e}.\n")
+        return 1
     if os.name == "nt" and inst.kind == "uv-tool":
-        # Windows can't replace the files of the running spimprep: run uv in a new
-        # window once this process has exited
-        script = f"timeout /t 3 /nobreak >nul & {subprocess.list2cmdline(cmd)} & pause"
-        subprocess.Popen(
-            ["cmd", "/c", script],
-            creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
-            close_fds=True,
-        )
+        run_after_exit(cmd)
         sys.stdout.write("The update continues in a new window.\n")
         return 0
     return subprocess.call(cmd)

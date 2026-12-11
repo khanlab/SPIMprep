@@ -10,6 +10,11 @@ on:
       - "spimprep_core/**"
       - ".github/workflows/spimprep_core.yml"
   workflow_dispatch:
+    inputs:
+      site_ref:
+        description: "khanlab/mind-spim-qc branch, tag or commit for the site-e2e job"
+        required: false
+        default: ""
 
 jobs:
   test:
@@ -72,3 +77,59 @@ jobs:
       - name: pytest (units and end-to-end)
         shell: bash
         run: uv run --no-project python -m pytest spimprep_core/tests -q -p no:cacheprovider
+
+  # spimprep serve + the SPIM QC raw tiles page in headless Chromium, on the
+  # synthetic acquisition: connect, folder browser, check, Stitch, events, QC
+  # report, Open result, cancel (spimprep_core/tests/e2e/site_e2e.py)
+  site-e2e:
+    runs-on: ubuntu-latest
+    env:
+      # the site's helper pages are on this branch until it is merged; then main
+      SITE_REF: ${{ github.event.inputs.site_ref || 'helper-stitch' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check out the SPIM QC site
+        shell: bash
+        run: |
+          git clone --quiet https://github.com/khanlab/mind-spim-qc.git site
+          cd site
+          git checkout --quiet "$SITE_REF" 2>/dev/null || git checkout --quiet main
+          echo "site at $(git rev-parse --short HEAD) ($(git rev-parse --abbrev-ref HEAD))"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+
+      - name: Build the site
+        working-directory: site
+        run: |
+          npm ci
+          npm run build
+          npx playwright-core install --with-deps chromium
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install (CPU-only torch)
+        shell: bash
+        run: |
+          uv venv
+          uv pip install --index-strategy unsafe-best-match \
+            --extra-index-url https://download.pytorch.org/whl/cpu \
+            "./spimprep_core[test]"
+
+      - name: End to end
+        shell: bash
+        run: uv run --no-project python spimprep_core/tests/e2e/site_e2e.py site --work e2e
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: site-e2e
+          path: |
+            e2e/screenshots
+            e2e/serve.log
