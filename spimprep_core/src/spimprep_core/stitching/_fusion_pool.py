@@ -145,6 +145,7 @@ def worker_stats(_=None):
     st = chunk_cache_stats()
     st["pid"] = os.getpid()
     st["filtered_blocks"] = len(getattr(_FUNC, "n_selected", []))
+    st["tile_blocks"] = int(getattr(_FUNC, "n_tile_blocks", 0))
     return st
 
 

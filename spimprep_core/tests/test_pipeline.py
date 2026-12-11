@@ -254,6 +254,8 @@ def test_fuse_roi_and_full_matrix_match_full_output(run_dirs, tmp_path):
         "--set",
         f"fusion.roi={{z: [{z0}, null], y: [{y0}, {y1}]}}",
         "--set",
+        "fusion.method=multiview-stitcher",
+        "--set",
         "fusion.diagonal_resampling=false",
         "--set",
         "fusion.tile_filter=false",
@@ -262,6 +264,7 @@ def test_fuse_roi_and_full_matrix_match_full_output(run_dirs, tmp_path):
     ]
     assert cli.main(args) == 0
     stats = json.loads((work / "qc" / "fusionstats.json").read_text())
+    assert stats["method"] == "multiview-stitcher"
     assert stats["diagonal_resampling"] is False
     assert stats["tile_filter"] is False
     cropped = zarr.open_group(str(roi), mode="r")["0"][0]
@@ -280,6 +283,8 @@ def test_fusion_workers_use_tile_filter_and_cache(run_dirs, tmp_path):
         str(out),
         "--set",
         "fusion.backend=numpy",
+        "--set",
+        "fusion.method=multiview-stitcher",
         "--set",
         "fusion.chunk_cache_mb=256",
         "--set",
@@ -314,6 +319,8 @@ def test_pyramid_level1_in_workers_matches_multiview_stitcher(run_dirs, tmp_path
             "--set",
             f"fusion.pyramid_level1={mode}",
             "--set",
+            "fusion.method=multiview-stitcher",
+            "--set",
             "fusion.tile_filter=true",
             "-j",
             "2",
@@ -335,3 +342,67 @@ def test_pyramid_level1_in_workers_matches_multiview_stitcher(run_dirs, tmp_path
     for lv in levels:
         assert a[lv].shape == b[lv].shape and a[lv].chunks == b[lv].chunks
         np.testing.assert_array_equal(a[lv][:], b[lv][:])
+
+
+@pytest.mark.parametrize("level1", ["workers", "mvs"])
+def test_translation_fusion_matches_multiview_stitcher(run_dirs, tmp_path, level1):
+    """The translation-only fusion gives the same store as multiview-stitcher's
+    fusion (all levels; the synthetic registration has sub-voxel shifts), with
+    the chunk cache on and off."""
+    work, _, _ = run_dirs
+    affines = load_affines(work / "affines.npz", TileLayout.load(work).n_tiles)
+    assert np.allclose(affines[:, :3, :3], np.eye(3))
+    frac = np.abs(affines[:, :3, 3] - np.round(affines[:, :3, 3]))
+    assert frac.max() > 0.05  # exercises the sub-voxel interpolation
+    outs = {}
+    for method, cache in (
+        ("multiview-stitcher", 0),
+        ("translation", 0),
+        ("translation", 64),
+    ):
+        key = f"{method}-{cache}"
+        outs[key] = tmp_path / f"{key}.ome.zarr"
+        args = ["fuse", str(work), str(outs[key]), "-j", "2"]
+        for kv in (
+            "fusion.backend=numpy",
+            f"fusion.method={method}",
+            f"fusion.pyramid_level1={level1}",
+            f"fusion.chunk_cache_mb={cache}",
+            "fusion.tile_filter=true",
+        ):
+            args += ["--set", kv]
+        assert cli.main(args) == 0
+        stats = json.loads((work / "qc" / "fusionstats.json").read_text())
+        assert stats["method"] == method
+        if method == "translation":
+            assert stats["worker_stats"]["translation_tile_blocks"] > 0
+    a = zarr.open_group(str(outs["multiview-stitcher-0"]), mode="r")
+    levels = [d["path"] for d in a.attrs["multiscales"][0]["datasets"]]
+    for key in ("translation-0", "translation-64"):
+        b = zarr.open_group(str(outs[key]), mode="r")
+        assert [d["path"] for d in b.attrs["multiscales"][0]["datasets"]] == levels
+        for lv in levels:
+            assert a[lv].shape == b[lv].shape and a[lv].chunks == b[lv].chunks
+            np.testing.assert_array_equal(a[lv][:], b[lv][:])
+
+
+def test_translation_method_falls_back_on_rotation(run_dirs, tmp_path):
+    """auto uses multiview-stitcher when an affine rotates; translation then
+    refuses."""
+    work, _, _ = run_dirs
+    rot = tmp_path / "work"
+    import shutil
+
+    shutil.copytree(work, rot, symlinks=True)
+    n = TileLayout.load(rot).n_tiles
+    aff = load_affines(rot / "affines.npz", n)
+    a = np.deg2rad(0.5)
+    aff[0, 1:3, 1:3] = [[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]]
+    np.savez(rot / "affines.npz", **{f"tile_{i}": aff[i] for i in range(n)})
+    base = ["fuse", str(rot), str(tmp_path / "o.ome.zarr"), "-j", "2"]
+    base += ["--set", "fusion.backend=numpy"]
+    assert cli.main(base + ["--set", "fusion.method=auto"]) == 0
+    stats = json.loads((rot / "qc" / "fusionstats.json").read_text())
+    assert stats["method"] == "multiview-stitcher"
+    with pytest.raises(ValueError, match="rotation"):
+        cli.main(base + ["--set", "fusion.method=translation"])

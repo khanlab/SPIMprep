@@ -60,6 +60,15 @@ intensity_normalization:
   mask: union # union or selected
 
 fusion:
+  # auto: translation when every registered affine is a translation (the
+  # default registration) and the output has the tile spacing, else
+  # multiview-stitcher. translation: shifted tile regions, sub-voxel linear
+  # interpolation and multiview-stitcher's blending weights (same output up to
+  # float rounding), no general resampling
+  method: auto # auto, translation or multiview-stitcher
+  # largest displacement across a tile (voxels) from rotation/scale/shear that
+  # still counts as a translation
+  translation_tolerance_vox: 0.01
   backend: auto # auto (cupy if a GPU is usable), cupy or numpy
   n_workers: auto # auto: 32 on GPU, one per worker otherwise
   output_chunksize: {z: 256, y: 256, x: 256}
