@@ -75,8 +75,8 @@ checked:
    Without it, whatever the user can read (it is their own computer, behind
    the token).
 
-Browser side (from the spike, Chrome 159): a public site needs the user's
-**"local network access"** permission to reach 127.0.0.1. Until it's granted,
+Browser side (from the spike, Chrome 159 and Firefox on Linux): a public site
+needs the user's **"local network access"** permission to reach 127.0.0.1. Until it's granted,
 `fetch` fails with `TypeError` before anything reaches the helper. The site
 must explain this ("allow access to apps on this device") when a helper link
 is present but requests fail that way.
@@ -305,7 +305,7 @@ it has to exit for the update to replace its files). The site then shows
    only take flags?
 3. Run queue across restarts: re-queue `queued` runs on the next start, or
    drop them?
-4. Safari and Firefox: not tried yet (see the spike notes). If either can't
+4. Safari: not tried yet (Firefox works with the permission) (see the spike notes). If either can't
    reach 127.0.0.1 from an https page, the fallback is the helper serving a
    copy of the site from its own origin.
 5. One helper per computer, or per user? (Ports clash when two users share a

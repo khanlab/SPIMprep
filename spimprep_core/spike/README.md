@@ -50,11 +50,24 @@ Server-side checks with curl:
 | preflight from a non-allowed origin | 403 |
 | listening socket | 127.0.0.1:8765 only |
 
+## Firefox (2026-12-11, Linux desktop, by hand with `console-test.js`)
+
+Firefox also has a **local network access** permission. It prompted once; after
+it was granted, each request was logged as allowed (`prompt action:
+auto_allow`) and reached the helper:
+
+| Call | Result |
+|---|---|
+| version | OK, 15 ms |
+| no token | 401 as expected, 7 ms |
+| folder listing | OK, 34 ms |
+| run + events | OK, 16 events streamed over 0.8 s |
+
 ## Conclusions
 
 - The site can stay on GitHub Pages; no server-side change is needed.
-- In Chrome/Edge the user has to allow **local network access** once per site
-  (a permission prompt). The site has to detect the `TypeError` and explain
+- In Chrome/Edge and Firefox the user has to allow **local network access**
+  once per site (a permission prompt). The site has to detect the `TypeError` and explain
   it. In headless tests the permission is granted with
   `context.grantPermissions(["local-network-access"])`.
 - Server-side Origin checks are required, not just CORS: simple GETs reach the
@@ -64,9 +77,8 @@ Server-side checks with curl:
 
 ## Not tried yet
 
-- **Safari** (macOS) and **Firefox**: Playwright's WebKit and Firefox are not
-  installed here. Try by hand: start `helper_spike.py`, open
+- **Safari** (macOS): Playwright's WebKit is not installed here. Try by hand: start `helper_spike.py`, open
   https://www.khanlab.ca/mind-spim-qc/, open the developer console and paste
   `console-test.js` (it prints one line per call).
 - Real Chrome/Edge on Windows: the wording of the permission prompt, and
-  whether the choice is remembered.
+  whether the choice is remembered (also not checked for Firefox yet).
