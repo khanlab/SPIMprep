@@ -1,0 +1,4 @@
+# Pins that uv pip compile cannot infer: the GPU stack tested on NVIDIA driver
+# 570 (CUDA 12.8). CUDA 13 builds of torch do not run on that driver.
+torch==2.5.1+cu124
+cupy-cuda12x==13.6.0

@@ -1,0 +1,52 @@
+# Release notes and version of spimprep-core (the standalone package in
+# spimprep_core/). Only PRs that change that folder are listed, and only
+# spimprep-core-v* releases count as previous releases, so the Snakemake
+# pipeline's releases in this repository are left alone.
+name-template: 'spimprep-core $RESOLVED_VERSION'
+tag-template: 'spimprep-core-v$RESOLVED_VERSION'
+tag-prefix: 'spimprep-core-v'
+include-paths:
+  - 'spimprep_core/'
+filter-by-commitish: true
+
+template: |
+  ## Changes
+
+  $CHANGES
+
+  **Container:** `docker pull ghcr.io/khanlab/spimprep-core:$RESOLVED_VERSION`, or
+  `apptainer build spimprep-core-$RESOLVED_VERSION.sif docker://ghcr.io/khanlab/spimprep-core:$RESOLVED_VERSION`
+categories:
+  - title: '🚀 Features'
+    labels:
+      - 'breaking'
+      - 'enhancement'
+  - title: '🐛 Bug Fixes'
+    labels:
+      - 'bug'
+  - title: '🧰 Maintenance'
+    labels:
+      - 'maintenance'
+      - 'test'
+  - title: '📝 Documentation'
+    labels:
+      - 'documentation'
+
+exclude-labels:
+  - skip_changelog
+
+change-template: '- $TITLE @$AUTHOR (#$NUMBER)'
+change-title-escapes: '\<*_&'
+
+version-resolver:
+  minor:
+    labels:
+      - 'breaking'
+      - 'enhancement'
+  patch:
+    labels:
+      - 'maintenance'
+      - 'bug'
+      - 'test'
+      - 'documentation'
+  default: patch

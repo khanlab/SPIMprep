@@ -1,10 +1,10 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling", "hatch-vcs"]
 build-backend = "hatchling.build"
 
 [project]
 name = "spimprep-core"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Standalone SPIMprep: Blaze lightsheet tiles to a stitched, flatfield-corrected OME-Zarr or Imaris file (no Snakemake)"
 readme = "README.md"
 license = { text = "MIT" }
@@ -37,6 +37,25 @@ spimprep = "spimprep_core.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/khanlab/SPIMprep"
+
+# The version comes from the git tags of this package (spimprep-core-v<version>;
+# the repository's other tags belong to the Snakemake pipeline). Between
+# releases: e.g. 0.1.1.dev3+g1234abc. Without git (e.g. a plain copy of the
+# folder) set SETUPTOOLS_SCM_PRETEND_VERSION_FOR_SPIMPREP_CORE.
+[tool.hatch.version]
+source = "vcs"
+raw-options = { root = "..", tag_regex = "^spimprep-core-v(?P<version>[0-9][^+]*)$", git_describe_command = [
+    "git",
+    "describe",
+    "--dirty",
+    "--tags",
+    "--long",
+    "--match",
+    "spimprep-core-v*",
+], fallback_version = "0.0.0" }
+
+[tool.hatch.build.hooks.vcs]
+version-file = "src/spimprep_core/_version.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/spimprep_core"]

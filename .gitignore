@@ -11,3 +11,6 @@ benchmarks
 # pixi environments
 .pixi
 *.egg-info
+
+# written by hatch-vcs
+spimprep_core/src/spimprep_core/_version.py

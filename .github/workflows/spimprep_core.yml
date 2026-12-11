@@ -40,3 +40,35 @@ jobs:
       - name: pytest
         shell: bash
         run: uv run --no-project python -m pytest spimprep_core/tests -v -p no:cacheprovider
+
+  # the pinned versions (deploy/requirements-cpu.txt) that the README's
+  # pinned install uses
+  locked:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install from the lock file
+        shell: bash
+        run: |
+          uv venv
+          uv pip install --index-strategy unsafe-best-match \
+            -r spimprep_core/deploy/requirements-cpu.txt
+          uv pip install --no-deps "./spimprep_core"
+          uv pip install pytest
+
+      - name: Lock file is complete
+        shell: bash
+        run: uv pip check
+
+      - name: pytest (units and end-to-end)
+        shell: bash
+        run: uv run --no-project python -m pytest spimprep_core/tests -q -p no:cacheprovider

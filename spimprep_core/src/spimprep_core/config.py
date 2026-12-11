@@ -64,8 +64,14 @@ def load(
 
 
 def save(cfg: dict, work: str | os.PathLike) -> None:
+    from . import provenance
+
     Path(work).mkdir(parents=True, exist_ok=True)
-    (Path(work) / WORK_CONFIG).write_text(yaml.safe_dump(cfg, sort_keys=False))
+    header = (
+        f"# written by spimprep-core {provenance.version_string()} "
+        f"on {provenance.now()}\n"
+    )
+    (Path(work) / WORK_CONFIG).write_text(header + yaml.safe_dump(cfg, sort_keys=False))
 
 
 def available_cpus() -> int:

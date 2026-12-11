@@ -48,6 +48,44 @@ install, add `--extra-index-url https://download.pytorch.org/whl/cpu` (pip) or
 (uv). For GPU fusion on Linux with an NVIDIA GPU, install the `gpu` extra
 (`spimprep-core[gpu]`, which adds cupy).
 
+### Pinned versions (recommended)
+
+The commands above take the newest version of every dependency. For the
+tested versions, install a release tag with its lock file
+(`deploy/requirements-cpu.txt`, Python 3.12, CPU torch; Linux, macOS and
+Windows):
+
+```
+uv tool install --python 3.12 ^
+  --index https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match ^
+  --with-requirements https://raw.githubusercontent.com/khanlab/SPIMprep/spimprep-core-v0.1.0/spimprep_core/deploy/requirements-cpu.txt ^
+  "spimprep-core @ git+https://github.com/khanlab/SPIMprep@spimprep-core-v0.1.0#subdirectory=spimprep_core"
+```
+
+(`^` continues a line in the Windows command prompt; use `` ` `` in PowerShell
+and `\` on macOS/Linux.) `uv tool upgrade spimprep-core` does not change a
+pinned install; run the command again with the new tag instead.
+
+### Container (Linux, GPU)
+
+The container has the GPU stack pinned for NVIDIA drivers with CUDA 12.x
+(torch 2.5.1+cu124, cupy-cuda12x; `deploy/requirements-gpu-linux.txt`). It
+also runs without a GPU.
+
+```
+docker run --gpus all -v /data:/data ghcr.io/khanlab/spimprep-core:0.1.0 \
+    run /data/blaze /data/sample.ims --channels Abeta PI Lectin
+
+apptainer build spimprep-core-0.1.0.sif docker://ghcr.io/khanlab/spimprep-core:0.1.0
+apptainer run --nv -B /data spimprep-core-0.1.0.sif \
+    run /data/blaze /data/sample.ims --channels Abeta PI Lectin
+```
+
+Without Docker, build the Apptainer image from `deploy/apptainer.def` (see the
+comments there). Release notes are on the
+[releases page](https://github.com/khanlab/SPIMprep/releases) (`spimprep-core-v*`);
+release steps are in [RELEASING.md](RELEASING.md).
+
 ## Use
 
 Run the whole pipeline:
@@ -152,9 +190,30 @@ does).
 | `affines.npz` | registration affine per tile (`tile_<i>`, 4×4, world zyx in µm) |
 | `tilegains.npz` | per-tile intensity gains |
 | `fused.ome.zarr` | fused image when only `.ims` output was asked for (deleted at the end) |
-| `qc/` | per-step QC (`import.json`, `channelscores.json`, `registration.json`, `tilegains.json`, `fusionstats.json`, `timings.json`), `summary.json` (checks), `report.html` |
+| `qc/` | per-step QC (`import.json`, `channelscores.json`, `registration.json`, `tilegains.json`, `fusionstats.json`, `timings.json`), `summary.json` (checks), `report.html`, `provenance.json` |
 
 `--clean-work` (with `run`) deletes the two tile zarrs at the end.
+
+### Provenance
+
+`qc/provenance.json` records, for every step (`import` starts a new record):
+
+- the `spimprep-core` version and git commit, and the versions of the main
+  packages (numpy, zarr, torch, basicpy, multiview-stitcher, cupy, ...);
+- the host: CPUs (all and usable), memory, GPUs and driver, slurm job id,
+  container;
+- start and end times, duration and the command line.
+
+It also has the input files with their sizes and the resolved config. The
+outputs carry the same record:
+
+- OME-Zarr: the `spimprep` root attribute;
+- `.ims`: the `SPIMprep/provenance` dataset (JSON), with a short summary in
+  `DataSetInfo/SPIMprep`, which Imaris shows with the image properties.
+
+`spimprep_core.io.omezarr.read_provenance(path)` and
+`spimprep_core.io.imaris.read_provenance(path)` read it back.
+`WORK/config.yaml` starts with the version that wrote it.
 
 ### Python API
 

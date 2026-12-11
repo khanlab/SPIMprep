@@ -6,7 +6,10 @@ import numpy as np
 import pytest
 import zarr
 
-from spimprep_core import cli, pipeline
+import spimprep_core
+from spimprep_core import cli, pipeline, provenance
+from spimprep_core.io import omezarr
+from spimprep_core.io.imaris import read_provenance as read_ims_provenance
 from spimprep_core.layout import TileLayout
 from spimprep_core.steps.register import load_affines
 
@@ -36,6 +39,7 @@ def test_outputs_exist(run_dirs):
         "qc/tilegains.json",
         "qc/registration.json",
         "qc/fusionstats.json",
+        "qc/provenance.json",
         "flatfield/channel-00/profiles.npz",
         "flatfield/channel-01/fit_info.json",
     ):
@@ -99,6 +103,41 @@ def test_qc_contents(run_dirs):
         assert 0.8 < lo <= hi < 1.25
     stats = json.loads((work / "qc/fusionstats.json").read_text())
     assert stats["backend"] == "numpy" and stats["n_blocks"] > 0
+
+
+def test_provenance(run_dirs, synthetic):
+    """qc/provenance.json and the OME-Zarr attrs: version, host, inputs with
+    sizes, config and one record per step; config.yaml names the version."""
+    work, out, _ = run_dirs
+    src, _ = synthetic
+    doc = json.loads((work / provenance.PROVENANCE_JSON).read_text())
+    assert doc["spimprep_core"] == spimprep_core.__version__
+    # later tests fuse from the same work directory and add steps
+    assert [s["step"] for s in doc["steps"]][:4] == [
+        "import",
+        "flatfield",
+        "register",
+        "fuse",
+    ]
+    for rec in doc["steps"]:
+        assert rec["seconds"] >= 0
+        assert rec["host"]["cpus_available"] >= 1
+        assert rec["software"]["packages"]["numpy"]
+    inputs = doc["inputs"]
+    on_disk = sorted(p for p in src.iterdir() if p.suffix == ".tif")
+    assert inputs["n_files"] == len(on_disk) > 0
+    assert inputs["total_bytes"] == sum(p.stat().st_size for p in on_disk)
+    assert doc["config"]["import"]["channels"] == ["Abeta", "PI"]
+
+    rec = omezarr.read_provenance(out)
+    assert rec["spimprep_core"] == spimprep_core.__version__
+    assert rec["inputs"]["n_files"] == inputs["n_files"]
+    assert rec["steps"][-1]["outputs"]["ome_zarr"] == str(out)
+    assert (
+        (work / "config.yaml")
+        .read_text()
+        .startswith(f"# written by spimprep-core {spimprep_core.__version__}")
+    )
 
 
 def test_cli_steps_spawn(synthetic, tmp_path):
@@ -183,6 +222,13 @@ def test_fuse_imaris_outputs(run_dirs, tmp_path):
             for c in range(fused.shape[0])
         ]
         assert names == ["Abeta", "PI"]
+        info = f["DataSetInfo/SPIMprep"].attrs
+        assert info["Version"].tobytes().decode() == spimprep_core.__version__
+    ims_rec = read_ims_provenance(tmp_path / "both.ims")
+    zarr_rec = omezarr.read_provenance(zarr_out)
+    assert ims_rec["steps"][-1]["step"] == "fuse"
+    assert ims_rec["steps"] == zarr_rec["steps"]
+    assert ims_rec["steps"][-1]["outputs"]["imaris"] == str(tmp_path / "both.ims")
 
     only = tmp_path / "only.ims"
     assert cli.main(["fuse", str(work), str(only), *common]) == 0
@@ -277,7 +323,13 @@ def test_pyramid_level1_in_workers_matches_multiview_stitcher(run_dirs, tmp_path
         assert stats["pyramid_level1"] == mode
     a = zarr.open_group(str(outs["mvs"]), mode="r")
     b = zarr.open_group(str(outs["workers"]), mode="r")
-    assert dict(a.attrs) == dict(b.attrs)
+    # same metadata except the provenance record (timings, outputs)
+    attrs_a, attrs_b = dict(a.attrs), dict(b.attrs)
+    assert (
+        attrs_a.pop("spimprep")["spimprep_core"]
+        == attrs_b.pop("spimprep")["spimprep_core"]
+    )
+    assert attrs_a == attrs_b
     levels = [d["path"] for d in a.attrs["multiscales"][0]["datasets"]]
     assert len(levels) >= 2
     for lv in levels:

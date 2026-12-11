@@ -39,6 +39,7 @@ than writing HDF5 over NFS.
 from __future__ import annotations
 
 import datetime
+import json
 import logging
 import math
 import mmap
@@ -433,6 +434,7 @@ def zarr_to_ims(
     image_name=None,
     start_method=None,
     log=None,
+    provenance=None,
 ):
     """Convert an OME-Zarr (axes [t,]c,z,y,x, uint16) to an Imaris .ims file.
 
@@ -443,6 +445,8 @@ def zarr_to_ims(
     start_method: multiprocessing start method (default: spimprep's, i.e. fork
         on Linux and spawn on macOS / Windows).
     log: function taking a message (default: the "spimprep" logger).
+    provenance: dict stored as JSON in the SPIMprep/provenance dataset, with
+        a short summary in DataSetInfo/SPIMprep (see spimprep_core.provenance).
     """
     if log is None:
         log = logger.info
@@ -618,6 +622,8 @@ def zarr_to_ims(
                 image_name or _default_image_name(out_final),
             )
             _write_thumbnail(f, shapes, n_chan, colors, ranges)
+            if provenance is not None:
+                _write_provenance(f, provenance)
     finally:
         del slab
         _FORK_BUF.clear()
@@ -706,6 +712,26 @@ def _write_dataset_info(f, shape, voxel, names, colors, ranges, image_name):
                 "SamplesPerPixel": "1",
             },
         )
+
+
+def _write_provenance(f, record):
+    """Version and summary as DataSetInfo/SPIMprep attributes (shown by Imaris
+    with the image properties); the full record as JSON in SPIMprep/provenance.
+    """
+    from .. import provenance as prov
+
+    _set_attrs(f.require_group("DataSetInfo/SPIMprep"), prov.summary(record))
+    text = json.dumps(record, indent=1, default=str).encode()
+    # a fixed-length string scalar, readable in HDFView / h5dump
+    f.require_group("SPIMprep").create_dataset("provenance", data=np.bytes_(text))
+
+
+def read_provenance(ims_path) -> dict | None:
+    """The provenance record written with an .ims file (None if absent)."""
+    with h5py.File(ims_path, "r", locking=False) as f:
+        if "SPIMprep/provenance" not in f:
+            return None
+        return json.loads(f["SPIMprep/provenance"][()].decode())
 
 
 def _write_thumbnail(f, shapes, n_chan, colors, ranges, size=256):
