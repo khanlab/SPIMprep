@@ -1,13 +1,15 @@
 """``spimprep serve``: a local helper the SPIM QC site can talk to.
 
 See ``spimprep_core/docs/helper-api.md`` for the API and its security model. This
-part (#101) covers the server, its security checks, the config file, folder
-browsing, file reads and acquisition checks; runs come in #102.
+covers the server, its security checks, the config file, folder browsing, file
+reads, acquisition checks (#101) and runs (#102).
 """
 
 from __future__ import annotations
 
+import signal
 import sys
+import threading
 import urllib.parse
 
 from . import config
@@ -46,11 +48,21 @@ def run(
         return 1
     link = helper_link(cfg["site_url"], srv.port, srv.token)
     roots = cfg["roots"]
+    counts = srv.runs.load()
     sys.stdout.write(
         f"spimprep serve: listening on http://127.0.0.1:{srv.port} "
         f"(only this computer)\n"
         f"Files: {'only under ' + ', '.join(roots) if roots else 'all you can read'}\n"
         f"Allowed sites: {', '.join(cfg['allow_origins'])}\n"
+        f"Runs: {cfg['max_runs']} at a time; records in {srv.runs.dir}\n"
+    )
+    if any(counts.values()):
+        sys.stdout.write(
+            f"  from before: {counts['queued']} queued again, "
+            f"{counts['followed']} still running, "
+            f"{counts['interrupted']} interrupted\n"
+        )
+    sys.stdout.write(
         f"\nOpen this link to connect (it holds this session's token; "
         f"don't share it):\n  {link}\n\nStop with Ctrl+C.\n"
     )
@@ -59,10 +71,59 @@ def run(
         import webbrowser
 
         webbrowser.open(link)
+    return serve_until_stopped(srv)
+
+
+def _ask_stop(n: int) -> bool:
+    """Ctrl+C with active runs: ask in a terminal (a second Ctrl+C = yes)."""
+    if not (sys.stdin and sys.stdin.isatty()):
+        return True
     try:
-        srv.serve_forever(poll_interval=0.5)
-    except KeyboardInterrupt:
-        sys.stdout.write("\nspimprep serve: stopped\n")
+        answer = input(
+            f"\n{n} run{'s are' if n > 1 else ' is'} active. Stop "
+            f"{'them' if n > 1 else 'it'} and quit? [y/N] "
+        )
+    except (KeyboardInterrupt, EOFError):
+        sys.stdout.write("\n")
+        return True
+    return answer.strip().lower() in ("y", "yes")
+
+
+def serve_until_stopped(srv) -> int:
+    """Serve in a thread; the main thread waits for Ctrl+C or SIGTERM."""
+    thread = threading.Thread(
+        target=srv.serve_forever, kwargs={"poll_interval": 0.5}, daemon=True
+    )
+    thread.start()
+    terminated = threading.Event()
+
+    def on_term(signum, frame):
+        terminated.set()
+
+    try:
+        signal.signal(signal.SIGTERM, on_term)
+    except (ValueError, OSError):  # not the main thread
+        pass
+    try:
+        while True:
+            try:
+                while not terminated.wait(0.5):
+                    pass
+                break  # SIGTERM: stop without asking
+            except KeyboardInterrupt:
+                n = len(srv.runs.active())
+                if n == 0 or _ask_stop(n):
+                    break
+                sys.stdout.write("spimprep serve: still running\n")
+                sys.stdout.flush()
+        n = len(srv.runs.active())
+        if n:
+            sys.stdout.write(f"spimprep serve: stopping {n} run(s)...\n")
+            sys.stdout.flush()
+        srv.runs.shutdown()
+        sys.stdout.write("spimprep serve: stopped\n")
     finally:
+        srv.stopping.set()
+        srv.shutdown()
         srv.server_close()
     return 0
