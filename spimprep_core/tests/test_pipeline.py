@@ -32,7 +32,6 @@ def test_outputs_exist(run_dirs):
         "layout.json",
         "config.yaml",
         "raw.zarr",
-        "flatcorr.zarr",
         "affines.npz",
         "tilegains.npz",
         "qc/channelscores.json",
@@ -44,12 +43,19 @@ def test_outputs_exist(run_dirs):
         "flatfield/channel-01/fit_info.json",
     ):
         assert (work / p).exists(), p
+    assert not (work / "flatcorr.zarr").exists()  # applied on read
+    raw = zarr.open_array(str(work / "raw.zarr"))
+    assert raw.shards == (1, 1, 32, 128, 128) and raw.chunks == (1, 1, 8, 128, 128)
 
 
-def test_flatfield_reduces_vignetting(run_dirs):
+def test_flatfield_reduces_vignetting(run_dirs, make_cfg):
+    from spimprep_core.steps.flatfield import tile_source
+
     work, _, _ = run_dirs
     raw = zarr.open_array(str(work / "raw.zarr"))[:, 0, ::4]
-    corr = zarr.open_array(str(work / "flatcorr.zarr"))[:, 0, ::4]
+    src = tile_source(work, make_cfg())
+    assert src.correction is not None
+    corr = src.open()[:, 0, ::4]
     # tissue-only profile is dominated by vignetting (x edges ~35% darker)
     assert column_profile_cv(corr) < 0.5 * column_profile_cv(raw)
 
@@ -155,6 +161,8 @@ def test_cli_steps_spawn(synthetic, tmp_path):
         "fusion.output_chunksize={z: 32, y: 128, x: 128}",
         "--set",
         "flatfield.out_chunks=[32, 128, 128]",
+        "--set",
+        "import.shard_zyx=[32, 128, 128]",
         "--set",
         "intensity_normalization.z_bin=32",
     ]
@@ -406,3 +414,26 @@ def test_translation_method_falls_back_on_rotation(run_dirs, tmp_path):
     assert stats["method"] == "multiview-stitcher"
     with pytest.raises(ValueError, match="rotation"):
         cli.main(base + ["--set", "fusion.method=translation"])
+
+
+def test_written_corrected_tiles_give_the_same_output(run_dirs, make_cfg, tmp_path):
+    """flatfield.write_corrected: flatcorr.zarr holds the values applied on
+    read, and fusing from it gives the same image."""
+    import shutil
+
+    from spimprep_core.steps.flatfield import tile_source
+
+    work, out, _ = run_dirs
+    w2 = tmp_path / "work"
+    shutil.copytree(work, w2)
+    cfg = make_cfg(**{"flatfield.write_corrected": True})
+    lazy = tile_source(w2, make_cfg()).open()[:]
+    pipeline.run_flatfield(w2, cfg, fit=False, apply=True)
+    src = tile_source(w2, cfg)
+    assert src.path.endswith("flatcorr.zarr") and src.correction is None
+    np.testing.assert_array_equal(src.open()[:], lazy)
+    out2 = tmp_path / "out.ome.zarr"
+    pipeline.run_fuse(w2, out2, cfg)
+    a = zarr.open_group(str(out), mode="r")["0"][:]
+    b = zarr.open_group(str(out2), mode="r")["0"][:]
+    np.testing.assert_array_equal(a, b)

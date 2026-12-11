@@ -17,14 +17,23 @@ import:
   # does not wrap
   intensity_rescaling: 0.5
   z_slab: 32 # z-planes per read
+  # raw.zarr layout: shards (one file each; zyx, capped at the tile size) of
+  # chunk_z-plane chunks. Single planes (flatfield fit) and 3D blocks
+  # (registration, fusion) both read little more than they need.
+  shard_zyx: [256, 256, 256]
+  chunk_z: 16
 
 flatfield:
   enabled: true
   max_n_images: 5000 # planes sampled (over all tiles) per channel for the fit
   device: auto # BaSiC (pytorch) device: auto, cuda, mps or cpu
   downsample: 4 # block-average sampled planes before fitting
-  out_chunks: [256, 256, 256] # zyx chunks of the corrected tiles (fusion input)
-  # blosc codec of the corrected tiles: {cname, clevel, shuffle}
+  # false: every later step applies the profiles to raw.zarr on read (no
+  # corrected copy). true: write the corrected tiles to WORK/flatcorr.zarr and
+  # read those (debugging, or many fusions of the same work directory)
+  write_corrected: false
+  out_chunks: [256, 256, 256] # zyx chunks of flatcorr.zarr (write_corrected)
+  # blosc codec of flatcorr.zarr: {cname, clevel, shuffle}
   # (shuffle: noshuffle, shuffle or bitshuffle)
   compressor: {cname: lz4, clevel: 5, shuffle: bitshuffle}
   fitting_opts:

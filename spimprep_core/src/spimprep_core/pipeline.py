@@ -5,8 +5,9 @@ WORK/
   config.yaml            settings last used
   layout.json            tiles, channels, stage positions, spacing
   raw.zarr               imported tiles (tile, c, z, y, x)
-  flatfield/channel-NN/  BaSiC models
-  flatcorr.zarr          flatfield-corrected tiles (3D chunks)
+  flatfield/channel-NN/  BaSiC models (applied on read by the later steps)
+  flatcorr.zarr          flatfield-corrected tiles, only with
+                         flatfield.write_corrected
   affines.npz            registration affines (tile_<i>, 4x4 world zyx)
   tilegains.npz          per-tile intensity gains
   qc/                    import.json, channelscores.json, registration.json,
@@ -118,9 +119,11 @@ def run_flatfield(work, cfg: dict, fit: bool = True, apply: bool = True):
         if fit:
             with timed_step(work, "flatfield fit"):
                 flatfield_step.fit(work, cfg)
-        if apply:
+        if apply and flatfield_step.write_corrected(cfg):
             with timed_step(work, "flatfield apply"):
                 flatfield_step.apply(work, cfg)
+        elif apply:
+            flatfield_step.apply(work, cfg)  # logs that it is applied on read
 
 
 def run_register(work, cfg: dict):

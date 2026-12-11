@@ -27,6 +27,7 @@ FLAG_KEYS = {
     "z_slab": "import.z_slab",
     "device": "flatfield.device",
     "max_images": "flatfield.max_n_images",
+    "write_corrected": "flatfield.write_corrected",
     "reg_channel": "registration_channel",
     "binning": "registration.registration_binning",
     "gains_mode": "intensity_normalization.mode",
@@ -103,6 +104,14 @@ def _flatfield_opts(p):
     )
     g.add_argument(
         "--max-images", type=int, help="planes sampled per channel (default 5000)"
+    )
+    g.add_argument(
+        "--write-corrected",
+        action="store_const",
+        const=True,
+        default=None,
+        help="write the corrected tiles to WORK/flatcorr.zarr (default: apply the "
+        "flatfield on read, no copy)",
     )
 
 
@@ -199,7 +208,10 @@ def build_parser() -> argparse.ArgumentParser:
     _import_opts(p)
     _common(p)
 
-    p = sub.add_parser("flatfield", help="fit and apply BaSiC flatfield correction")
+    p = sub.add_parser(
+        "flatfield",
+        help="fit BaSiC flatfield profiles (applied on read, or written with --write-corrected)",
+    )
     p.add_argument("work")
     m = p.add_mutually_exclusive_group()
     m.add_argument("--fit-only", action="store_true")

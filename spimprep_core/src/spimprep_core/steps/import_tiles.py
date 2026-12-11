@@ -1,9 +1,11 @@
 """Import: Blaze OME-TIFF z-stacks -> one zarr array (tile, channel, z, y, x).
 
 Work items are (tile, channel, z-slab), interleaved across files so that many
-reads are in flight at once, processed by a process pool. Output chunks are
-single z-planes (BaSiC fitting samples random planes); the flatfield-apply step
-writes 3D chunks for fusion.
+reads are in flight at once, processed by a process pool. The array is sharded:
+3D shards (import.shard_zyx, default 256^3, one file each, written whole by one
+task) of thin chunks (import.chunk_z planes), so both the random z-planes of the
+flatfield fit and the 3D blocks of registration and fusion read little more
+than they need.
 """
 
 from __future__ import annotations
@@ -31,19 +33,26 @@ IMPORT_QC_JSON = "qc/import.json"
 _W: dict = {}
 
 
-def _init_worker(readers, out_path, rescale, z_slab):
+def _init_worker(readers, out_path, rescale, z_slab, z_task):
     _W.update(readers=readers, out_path=out_path, rescale=rescale, z_slab=z_slab)
-    _W["out"] = None
+    _W.update(z_task=z_task, out=None)
 
 
 def _import_slab(i_tile: int, ic: int, z0: int) -> int:
     if _W["out"] is None:  # open once per worker process
         _W["out"] = zarr.open_array(_W["out_path"], mode="r+")
     reader = _W["readers"][(i_tile, ic)]
-    z1 = min(z0 + _W["z_slab"], reader.nz)
-    data = reader.read(z0, z1)
-    if _W["rescale"] != 1.0:
-        data = (data * np.float32(_W["rescale"])).astype(np.uint16)
+    z1 = min(z0 + _W["z_task"], reader.nz)
+    # a task writes whole shards (z_task planes); read them z_slab at a time
+    data = None
+    for za in range(z0, z1, _W["z_slab"]):
+        zb = min(za + _W["z_slab"], z1)
+        part = reader.read(za, zb)
+        if data is None:
+            data = np.empty((z1 - z0,) + part.shape[1:], np.uint16)
+        if _W["rescale"] != 1.0:
+            part = (part * np.float32(_W["rescale"])).astype(np.uint16)
+        data[za - z0 : zb - z0] = part
     _W["out"][i_tile, ic, z0:z1] = data
     # per-slab statistics for the QC (empty or missing tiles)
     return (
@@ -76,6 +85,22 @@ def tile_stats(layout: TileLayout, tasks: list, results: list) -> dict:
             for t, tile in enumerate(layout.tiles)
         ],
     }
+
+
+def raw_chunking(icfg: dict, shape_zyx) -> tuple[tuple, tuple]:
+    """(shard, chunk) zyx shapes of raw.zarr: shards of import.shard_zyx (y/x at
+    most the tile size; z at most the tile depth rounded up to whole chunks),
+    chunks of import.chunk_z planes of a shard's y/x."""
+    want = [max(1, int(v)) for v in icfg.get("shard_zyx") or (256, 256, 256)]
+    nz, ny, nx = (int(n) for n in shape_zyx)
+    cz = max(1, min(int(icfg.get("chunk_z") or 16), want[0]))
+    if want[0] % cz:
+        raise ValueError(
+            f"import.chunk_z ({cz}) must divide import.shard_zyx z ({want[0]})"
+        )
+    sz = min(want[0], -(-nz // cz) * cz)
+    shard = (sz, min(want[1], ny), min(want[2], nx))
+    return shard, (cz, shard[1], shard[2])
 
 
 def import_tiles(src_dir, work, cfg: dict) -> TileLayout:
@@ -119,15 +144,18 @@ def import_tiles(src_dir, work, cfg: dict) -> TileLayout:
             raise ValueError(f"{r.path}: shape {r.shape}, expected {(nz, ny, nx)}")
 
     out_path = str(work / RAW_ZARR)
+    shard, chunk = raw_chunking(icfg, (nz, ny, nx))
     create_array(
         out_path,
         shape=(layout.n_tiles, layout.n_channels, nz, ny, nx),
-        chunks=(1, 1, 1, ny, nx),
+        chunks=(1, 1) + chunk,
+        shards=(1, 1) + shard,
     )
+    log.info("raw.zarr shards %s, chunks %s (zyx)", list(shard), list(chunk))
     z_slab = int(icfg.get("z_slab", 32))
     tasks = [
         (t, c, z0)
-        for z0 in range(0, nz, z_slab)
+        for z0 in range(0, nz, shard[0])
         for t in range(layout.n_tiles)
         for c in range(layout.n_channels)
     ]
@@ -142,6 +170,7 @@ def import_tiles(src_dir, work, cfg: dict) -> TileLayout:
             out_path,
             float(icfg.get("intensity_rescaling", 1.0)),
             z_slab,
+            shard[0],
         ),
         label="import",
     )

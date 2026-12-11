@@ -28,6 +28,9 @@ class TileSet:
     channels: list
     tile_scale: Callable | None = None  # i_tile -> float32 factors (c, z|1, 1, 1)
     source: str | None = None  # zarr path of data (for cached chunk reads)
+    # flatfield applied to source on read (spimprep_core.tiles.Correction);
+    # data is already corrected
+    correction: object | None = None
 
     @property
     def n_tiles(self) -> int:
@@ -47,7 +50,13 @@ class TileSet:
             if self.tile_scale is not None and apply_gains:
                 f = np.asarray(self.tile_scale(i), np.float32)
             reader = CachedTileReader(
-                self.source, i, data.shape, data.dtype, f, chunks=data.chunksize
+                self.source,
+                i,
+                data.shape,
+                data.dtype,
+                f,
+                chunks=data.chunksize,
+                correction=self.correction,
             )
             return da.from_array(
                 reader,
@@ -100,10 +109,13 @@ def chunk_cache_stats() -> dict:
 
 class CachedTileReader:
     """Array-like (c, z, y, x) view of tile i of a (tile, c, z, y, x) zarr whose
-    __getitem__ returns decoded, gain-scaled chunks and keeps the most recently
-    used ones per process (picklable: holds only the path and the factors)."""
+    __getitem__ returns decoded, flatfield-corrected (correction), gain-scaled
+    chunks and keeps the most recently used ones per process (picklable: holds
+    only the path, the factors and the correction's model paths)."""
 
-    def __init__(self, source, i, shape, dtype, factors=None, chunks=None):
+    def __init__(
+        self, source, i, shape, dtype, factors=None, chunks=None, correction=None
+    ):
         self.source = str(source)
         self.i = int(i)
         self.shape = tuple(int(n) for n in shape)
@@ -111,11 +123,12 @@ class CachedTileReader:
         self.dtype = np.dtype(dtype)
         self.ndim = len(self.shape)
         self.factors = factors  # (c, z|1, 1, 1) float32 or None
+        self.correction = correction  # spimprep_core.tiles.Correction or None
 
     def token(self):
         from dask.base import tokenize
 
-        return tokenize(self.source, self.i, self.shape, self.factors)
+        return tokenize(self.source, self.i, self.shape, self.factors, self.correction)
 
     def _array(self):
         arr = _CACHE["arrays"].get(self.source)
@@ -128,10 +141,15 @@ class CachedTileReader:
     def _read(self, sl):
         full = tuple(s_ if isinstance(s_, slice) else slice(s_, s_ + 1) for s_ in sl)
         x = self._array()[(self.i,) + full]
+        f = None
         if self.factors is not None:
             f = self.factors[full[0]]
             if f.shape[1] > 1:
                 f = f[:, full[1]]
+        if self.correction is not None and x.size:
+            # flatfield and gains in one float pass (same values as two)
+            x = self.correction.apply(x, full[0], full[2], full[3], factors=f)
+        elif f is not None:
             x = _scale_block(x, f)
         return x[tuple(slice(None) if isinstance(s_, slice) else 0 for s_ in sl)]
 
