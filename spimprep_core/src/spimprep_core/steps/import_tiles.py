@@ -8,6 +8,7 @@ writes 3D chunks for fusion.
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from pathlib import Path
@@ -25,6 +26,7 @@ from ..zarr_utils import create_array
 log = logging.getLogger("spimprep")
 
 RAW_ZARR = "raw.zarr"
+IMPORT_QC_JSON = "qc/import.json"
 
 _W: dict = {}
 
@@ -43,7 +45,37 @@ def _import_slab(i_tile: int, ic: int, z0: int) -> int:
     if _W["rescale"] != 1.0:
         data = (data * np.float32(_W["rescale"])).astype(np.uint16)
     _W["out"][i_tile, ic, z0:z1] = data
-    return data.nbytes
+    # per-slab statistics for the QC (empty or missing tiles)
+    return (
+        data.nbytes,
+        float(data.sum(dtype=np.float64)),
+        int(data.max()) if data.size else 0,
+        int(data.size - np.count_nonzero(data)),
+        int(data.size),
+    )
+
+
+def tile_stats(layout: TileLayout, tasks: list, results: list) -> dict:
+    """Per tile and channel: mean, max and fraction of zero voxels (import)."""
+    n_t, n_c = layout.n_tiles, layout.n_channels
+    acc = np.zeros((n_t, n_c, 4))  # sum, max, zeros, size
+    for (t, c, _), (_, s, mx, nz, n) in zip(tasks, results):
+        acc[t, c] += (s, 0, nz, n)
+        acc[t, c, 1] = max(acc[t, c, 1], mx)
+    n = np.maximum(acc[..., 3], 1)
+    return {
+        "channels": list(layout.channels),
+        "tiles": [
+            {
+                "index": tile.index,
+                "grid": tile.grid,
+                "mean": [round(float(v), 2) for v in acc[t, :, 0] / n[t]],
+                "max": [int(v) for v in acc[t, :, 1]],
+                "zero_fraction": [round(float(v), 5) for v in acc[t, :, 2] / n[t]],
+            }
+            for t, tile in enumerate(layout.tiles)
+        ],
+    }
 
 
 def import_tiles(src_dir, work, cfg: dict) -> TileLayout:
@@ -100,7 +132,7 @@ def import_tiles(src_dir, work, cfg: dict) -> TileLayout:
         for c in range(layout.n_channels)
     ]
     t0 = time.time()
-    nbytes = parallel.run_tasks(
+    results = parallel.run_tasks(
         _import_slab,
         tasks,
         n_workers(cfg),
@@ -114,7 +146,10 @@ def import_tiles(src_dir, work, cfg: dict) -> TileLayout:
         label="import",
     )
     dt = time.time() - t0
-    total = sum(nbytes) / 1e9
+    total = sum(r[0] for r in results) / 1e9
     log.info("imported %.2f GB in %.1fs (%.2f GB/s)", total, dt, total / max(dt, 1e-9))
     layout.save(work)
+    qc = dict(tile_stats(layout, tasks, results), seconds=round(dt, 1), gb=total)
+    (work / "qc").mkdir(exist_ok=True)
+    (work / IMPORT_QC_JSON).write_text(json.dumps(qc, indent=1))
     return layout

@@ -113,6 +113,42 @@ def cupy_usable() -> tuple[bool, str]:
     return True, ""
 
 
+def _scalar(v) -> float | None:
+    try:
+        a = np.asarray(v, float)
+        return float(np.nanmin(a)) if a.size and np.isfinite(a).any() else None
+    except (TypeError, ValueError):
+        return None
+
+
+def pair_metrics(reg_out, graph_before_filter, sel) -> list:
+    """Per registration pair (tile indices a < b): quality, whether it passed
+    the quality filter and its residual after the global resolution (um).
+    sel maps multiview-stitcher's view indices to tile indices."""
+    kept_graph = reg_out["pairwise_registration"]["graph"]
+    metrics = reg_out["groupwise_resolution"].get("metrics") or {}
+    res = metrics.get("edge_residuals") or {}
+    if res and all(isinstance(v, dict) for v in res.values()):
+        res = next(iter(res.values()))  # first (only) time point
+    res = {tuple(sorted(k)): v for k, v in res.items()}
+    g = graph_before_filter if graph_before_filter is not None else kept_graph
+    pairs = []
+    for u, v in sorted(tuple(sorted(e)) for e in g.edges()):
+        q = g.get_edge_data(u, v).get("quality")
+        r = res.get((u, v))
+        a, b = sorted((int(sel[u]), int(sel[v])))
+        pairs.append(
+            {
+                "a": a,
+                "b": b,
+                "quality": _scalar(q),
+                "kept": bool(kept_graph.has_edge(u, v)),
+                "residual_um": _scalar(r) if r is not None else None,
+            }
+        )
+    return pairs
+
+
 class MultiviewStitcherBackend(StitchBackend):
     name = "multiview-stitcher"
 
@@ -142,21 +178,38 @@ class MultiviewStitcherBackend(StitchBackend):
                 k: int(v) for k, v in reg_opts["registration_binning"].items()
             }
         t0 = time.time()
-        with dask.config.set(scheduler="threads"):
-            registration.register(
-                [msims[i] for i in sel],
-                reg_channel_index=int(reg_channel),
-                transform_key=METADATA_KEY,
-                new_transform_key=REGISTERED_KEY,
-                pre_registration_pruning_method="keep_axis_aligned",
-                post_registration_do_quality_filter=True,
-                post_registration_quality_threshold=float(
-                    opts.get("quality_threshold", 0.6)
-                ),
-                n_parallel_pairwise_regs=int(opts.get("n_parallel_pairwise_regs", 64)),
-                return_dict=True,
-                **reg_opts,
-            )
+        # record every pairwise result before the quality filter drops some
+        # (multiview-stitcher only returns the kept edges)
+        from multiview_stitcher import mv_graph
+
+        seen = {}
+        filter_edges = mv_graph.filter_edges
+
+        def _recording_filter(g, *a, **kw):
+            seen["graph"] = g.copy()
+            return filter_edges(g, *a, **kw)
+
+        mv_graph.filter_edges = _recording_filter
+        try:
+            with dask.config.set(scheduler="threads"):
+                out = registration.register(
+                    [msims[i] for i in sel],
+                    reg_channel_index=int(reg_channel),
+                    transform_key=METADATA_KEY,
+                    new_transform_key=REGISTERED_KEY,
+                    pre_registration_pruning_method="keep_axis_aligned",
+                    post_registration_do_quality_filter=True,
+                    post_registration_quality_threshold=float(
+                        opts.get("quality_threshold", 0.6)
+                    ),
+                    n_parallel_pairwise_regs=int(
+                        opts.get("n_parallel_pairwise_regs", 64)
+                    ),
+                    return_dict=True,
+                    **reg_opts,
+                )
+        finally:
+            mv_graph.filter_edges = filter_edges
         affines = np.stack(
             [
                 (
@@ -171,10 +224,42 @@ class MultiviewStitcherBackend(StitchBackend):
                 for i in range(tiles.n_tiles)
             ]
         )
-        return RegistrationResult(
-            affines=affines,
-            info={"seconds": round(time.time() - t0, 1), "n_registered": len(sel)},
+        info = {"seconds": round(time.time() - t0, 1), "n_registered": len(sel)}
+        try:
+            info["pairs"] = pair_metrics(out, seen.get("graph"), sel)
+        except Exception as e:  # noqa: BLE001 (metrics are QC only)
+            log.warning("could not read registration metrics: %s", e)
+        return RegistrationResult(affines=affines, info=info)
+
+    # ------------------------------------------------------------------
+    def fuse_box(self, tiles, affines, origin, spacing, shape, registered=True):
+        """One box of the output (world origin, spacing, shape; zyx) fused on
+        the CPU, as (c, z, y, x) float32. registered=False: tiles at their stage
+        positions. Only tiles overlapping the box are read."""
+        import dask
+        from multiview_stitcher import fusion
+
+        _fusion_pool.disable_cupy_clear()
+        key = (id(tiles), id(affines))
+        if getattr(self, "_box_sims", (None,))[0] != key:
+            self._box_sims = (key, build_sims(tiles, affines))
+        sims = self._box_sims[1]
+        dims = ("z", "y", "x")
+        osp = {
+            "spacing": {d: float(v) for d, v in zip(dims, spacing)},
+            "origin": {d: float(v) for d, v in zip(dims, origin)},
+            "shape": {d: int(v) for d, v in zip(dims, shape)},
+        }
+        out = fusion.fuse(
+            sims,
+            transform_key=REGISTERED_KEY if registered else METADATA_KEY,
+            output_stack_properties=osp,
+            output_chunksize={d: int(v) for d, v in zip(dims, shape)},
+            backend="numpy",
         )
+        with dask.config.set(scheduler="threads"):
+            arr = np.asarray(out.data.compute(), np.float32)
+        return arr.reshape((-1,) + tuple(int(v) for v in shape))
 
     # ------------------------------------------------------------------
     def fuse(self, tiles, affines, out_path, opts, n_workers) -> dict:

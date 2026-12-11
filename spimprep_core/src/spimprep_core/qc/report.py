@@ -1,0 +1,590 @@
+"""Stitching QC report (one self-contained HTML file) for a work directory.
+
+Sections: automatic checks (summary.json), step timings, channel selection,
+flatfield models (BaSiC), registration (corrections, pair qualities and
+residuals), per-tile intensity gains, fused overview (z maximum projection)
+and full-resolution seam crops. Charts are inline SVG with hover tooltips and
+data tables; images are embedded. Ported from the Snakemake pipeline's
+workflow/scripts/stitching_qc_report.py.
+"""
+
+from __future__ import annotations
+
+import datetime
+import json
+import logging
+
+import numpy as np
+
+from .data import WorkQC
+from .html import (
+    CSS,
+    STATUS_CSS,
+    badge,
+    details,
+    diverging_color,
+    diverging_png,
+    esc,
+    fmt,
+    gray_png,
+    grouped_bars,
+    hbar_chart,
+    legend,
+    line_chart,
+    sequential_color,
+    table,
+    tile_map,
+)
+
+log = logging.getLogger("spimprep")
+
+
+def grid_from(values_by_tile, pos, nr, nc, tipfn):
+    g = [[None] * nc for _ in range(nr)]
+    for t, v in values_by_tile.items():
+        if v is None or not np.isfinite(v) or t not in pos:
+            continue
+        r, c = pos[t]
+        g[r][c] = (float(v), tipfn(t, v))
+    return g
+
+
+# ---------------------------------------------------------------------------
+# sections
+# ---------------------------------------------------------------------------
+
+
+def checks_section(summary) -> str:
+    rows = []
+    for c in summary["checks"]:
+        val = c["value"]
+        if isinstance(val, list):
+            val = "–".join(fmt(v) for v in val)
+        elif isinstance(val, float):
+            val = fmt(val, 3)
+        thr = c["threshold"]
+        if isinstance(thr, list):
+            thr = "–".join(f"{v:g}" for v in thr)
+        rows.append(
+            f"<tr><td>{badge(c['status'])}</td><td>{esc(c['title'])}</td>"
+            f"<td class='num'>{esc('' if val is None else val)}</td>"
+            f"<td class='num'>{esc('' if thr is None else thr)}</td>"
+            f"<td>{esc(c['message'])}</td></tr>"
+        )
+    n = summary["n_flags"]
+    verdict = (
+        "All checks passed."
+        if n == 0
+        else f"{n} check{'s' if n > 1 else ''} flagged: look at "
+        + ", ".join(
+            esc(c["title"].lower()) for c in summary["checks"] if c["status"] == "flag"
+        )
+        + " before using this result."
+    )
+    return (
+        f"<h2 id='checks'>Checks</h2><p class='verdict'>{badge(summary['status'])} {verdict}</p>"
+        "<table class='checks'><thead><tr><th>status</th><th>check</th><th>value</th>"
+        "<th>limit</th><th>details</th></tr></thead><tbody>"
+        + "".join(rows)
+        + "</tbody></table><p class='muted'>Limits: qc.thresholds in the config "
+        "(<code>spimprep config</code>). The same results are in qc/summary.json.</p>"
+    )
+
+
+def timings_section(q: WorkQC, cards) -> str:
+    rows = [(k, v) for k, v in q.timings.items() if isinstance(v, dict)]
+    if not rows:
+        return ""
+    total = sum(v.get("seconds", 0) for _, v in rows)
+    cards.insert(0, ("total step time", f"{total / 3600:.2f} h"))
+
+    def rss(v):
+        r = v.get("peak_rss_mb") or {}
+        m = max(r.get("self", 0), r.get("children", 0))
+        return m / 1024 if m else None
+
+    return (
+        "<h2 id='timings'>Step timings</h2><p class='sub'>Wall time per step (qc/timings.json). "
+        "Peak memory is the largest of the main process and any single worker so far, "
+        "not the sum over workers.</p>"
+        + hbar_chart(
+            [
+                (
+                    k,
+                    v["seconds"] / 60,
+                    f"{k}: {v['seconds'] / 60:.1f} min"
+                    + (f", peak RSS {rss(v):.1f} GB" if rss(v) else ""),
+                )
+                for k, v in rows
+            ],
+            unit=" min",
+        )
+        + details(
+            "table",
+            table(
+                ["step", "started", "wall min", "peak RSS GB"],
+                [
+                    (k, v.get("started", ""), fmt(v["seconds"] / 60, 1), fmt(rss(v), 1))
+                    for k, v in rows
+                ],
+            ),
+        )
+    )
+
+
+def channels_section(q: WorkQC, cards) -> str:
+    chan = q.channels_qc
+    if not chan:
+        return ""
+    cards.append(
+        ("registration channel", f"{chan['selected_name']} ({chan['selection']})")
+    )
+    rows = [
+        (
+            n,
+            fmt(v["score"], 3),
+            fmt(v["median_ncc"], 3),
+            f"{v['coverage'] * 100:.0f}%",
+            fmt(v["median_tissue_fraction"], 2),
+            fmt(v["otsu_threshold"], 0),
+        )
+        for n, v in chan["channels"].items()
+    ]
+    bars = hbar_chart(
+        [
+            (
+                n,
+                v["score"],
+                f"{n}: score {v['score']:.3f} = NCC {v['median_ncc']:.3f} × coverage {v['coverage']:.2f}",
+            )
+            for n, v in chan["channels"].items()
+        ]
+    )
+    return (
+        "<h2 id='channels'>Channel selection</h2><p class='sub'>Each channel is scored on the tile overlaps (stage positions): "
+        "median cross-correlation of the two tiles × fraction of overlaps with tissue. "
+        f"Selected for registration: <b>{esc(chan['selected_name'])}</b> ({esc(chan['selection'])}; best scoring: "
+        f"{esc(list(chan['channels'])[chan['auto_index']])}).</p>"
+        + bars
+        + table(
+            [
+                "channel",
+                "score",
+                "median NCC",
+                "coverage",
+                "tissue fraction",
+                "tissue threshold",
+            ],
+            rows,
+        )
+    )
+
+
+def flatfield_section(q: WorkQC) -> str:
+    from ..steps.flatfield import model_dir
+
+    fl, info = [], []
+    for c, name in enumerate(q.channels):
+        d = model_dir(q.work, c)
+        if not (d / "profiles.npz").exists():
+            continue
+        p = np.load(d / "profiles.npz")
+        f = p["flatfield"].astype(np.float32)
+        fl.append((name, f))
+        fi = d / "fit_info.json"
+        if fi.exists():
+            j = json.loads(fi.read_text())
+            info.append(
+                (
+                    name,
+                    j.get("device"),
+                    fmt(j.get("fit_time_s"), 1),
+                    j.get("n_images"),
+                    "×".join(map(str, j.get("fit_image_shape", []))),
+                    "yes" if j.get("darkfield_fitted") else "no",
+                    fmt(float(f.min()), 3),
+                    fmt(float(f.max()), 3),
+                )
+            )
+    if not fl:
+        return ""
+    span = max(max(1 - f.min(), f.max() - 1) for _, f in fl)
+    span = max(float(span), 0.02)
+    ny, nx = fl[0][1].shape
+    sy, sx = max(1, ny // 420), max(1, nx // 240)
+    # shown stretched to a fixed box (like the Snakemake report): tiles can be
+    # very elongated (e.g. 2560 x 224)
+    figs = "".join(
+        f"<figure><img src='{diverging_png(f[::sy, ::sx], 1.0, span)}' "
+        f"alt='flatfield {esc(n)}' style='height:420px;width:140px;image-rendering:pixelated'/>"
+        f"<figcaption>{esc(n)}: {f.min():.3f}–{f.max():.3f}</figcaption></figure>"
+        for n, f in fl
+    )
+    idx_y = np.linspace(0, ny - 1, min(ny, 200)).astype(int)
+    return (
+        "<h2 id='flatfield'>Flatfield (BaSiC)</h2><p class='sub'>Fitted flatfield per channel (1 = no correction; "
+        f"blue below, red above, full colour at ±{span:.3f}), y vertical, stretched to a fixed size.</p>"
+        f"<div class='imgrow'>{figs}</div>"
+        + legend([n for n, _ in fl])
+        + "<h3>Profile along y (mean over x)</h3>"
+        + line_chart(
+            idx_y, [(n, f.mean(1)[idx_y]) for n, f in fl], "y (px)", "flatfield"
+        )
+        + "<h3>Profile along x (mean over y)</h3>"
+        + line_chart(
+            np.arange(nx), [(n, f.mean(0)) for n, f in fl], "x (px)", "flatfield"
+        )
+        + (
+            table(
+                [
+                    "channel",
+                    "device",
+                    "fit s",
+                    "planes",
+                    "fit shape",
+                    "darkfield",
+                    "min",
+                    "max",
+                ],
+                info,
+            )
+            if info
+            else ""
+        )
+    )
+
+
+def registration_section(q: WorkQC, cards) -> str:
+    A = q.affines
+    if A is None:
+        return ""
+    pos, nr, nc = q.grid
+    reg = q.registration or {}
+    inc = reg.get("included") or [True] * q.layout.n_tiles
+    tiles = [t.index for t in q.layout.tiles]
+    sh = {t: A[k][:3, 3] for k, t in enumerate(tiles)}
+    used = [sh[t] for k, t in enumerate(tiles) if inc[k]] or list(sh.values())
+    med = np.median(np.array(used), axis=0)
+    mag = {t: float(np.linalg.norm(v - med)) for t, v in sh.items()}
+    vmax = np.percentile(list(mag.values()), 98) or 1
+    excluded = [t for k, t in enumerate(tiles) if not inc[k]]
+    grid = grid_from(
+        mag,
+        pos,
+        nr,
+        nc,
+        lambda t, v: f"tile {t}: correction {v:.1f} µm (z,y,x {', '.join(f'{x:.1f}' for x in sh[t] - med)})"
+        + ("; not registered (background)" if t in excluded else ""),
+    )
+    cards.append(
+        ("registration correction (median)", f"{np.median(list(mag.values())):.1f} µm")
+    )
+    out = [
+        "<h2 id='registration'>Registration</h2><p class='sub'>Size of each tile's registration correction relative to the median "
+        "(µm), on the tile grid (rows = stage y, columns = stage x). Darker = larger correction."
+        + (
+            f" {len(excluded)} tiles without sample were not registered (identity): {', '.join(map(str, excluded))}."
+            if excluded
+            else ""
+        )
+        + "</p>"
+        + tile_map(
+            grid, lambda v: sequential_color(v, vmax), "registration corrections"
+        )
+        + details(
+            "table",
+            table(
+                ["tile", "row", "col", "|correction| µm", "dz", "dy", "dx"],
+                [
+                    (
+                        t,
+                        pos[t][0],
+                        pos[t][1],
+                        fmt(mag[t], 1),
+                        *[fmt(x, 1) for x in sh[t] - med],
+                    )
+                    for t in sorted(mag)
+                ],
+            ),
+        )
+    ]
+    pairs = reg.get("pairs")
+    if pairs:
+        px = float(np.mean(q.layout.spacing()[1:]))
+        kept = [p for p in pairs if p["kept"]]
+        res = [p["residual_um"] / px for p in kept if p.get("residual_um") is not None]
+        qual = [p["quality"] for p in pairs if p.get("quality") is not None]
+        cards.append(("registration pairs kept", f"{len(kept)} / {len(pairs)}"))
+        hist_q = _hist_bars(qual, "quality", reg.get("quality_threshold"))
+        hist_r = _hist_bars(res, "residual (px)")
+        out.append(
+            "<h3>Pairwise registrations</h3><p class='sub'>Quality (correlation after the pairwise registration) of every "
+            f"neighbouring pair; pairs below {fmt(reg.get('quality_threshold'), 2)} are dropped before the global resolution. "
+            "Residual: distance between a pair's own registration and the global solution, in in-plane voxels "
+            f"(1 px = {px:.3g} µm).</p><div class='imgrow'>"
+            + f"<figure>{hist_q}<figcaption>pair quality ({len(qual)} pairs)</figcaption></figure>"
+            + (
+                f"<figure>{hist_r}<figcaption>residual after global resolution ({len(res)} pairs)</figcaption></figure>"
+                if res
+                else ""
+            )
+            + "</div>"
+            + details(
+                "pairs table",
+                table(
+                    ["tile a", "tile b", "quality", "kept", "residual px"],
+                    [
+                        (
+                            p["a"],
+                            p["b"],
+                            fmt(p.get("quality"), 3),
+                            "yes" if p["kept"] else "no",
+                            fmt(
+                                (
+                                    p["residual_um"] / px
+                                    if p.get("residual_um") is not None
+                                    else None
+                                ),
+                                2,
+                            ),
+                        )
+                        for p in sorted(
+                            pairs, key=lambda p: (p["kept"], p.get("quality") or 0)
+                        )
+                    ],
+                ),
+            )
+        )
+    return "".join(out)
+
+
+def _hist_bars(values, label, mark=None, bins=20, width=340, height=150):
+    """Small histogram (SVG) with an optional marker line (e.g. a threshold)."""
+    v = np.asarray([x for x in values if x is not None and np.isfinite(x)], float)
+    if not v.size:
+        return ""
+    lo, hi = float(v.min()), float(v.max())
+    if mark is not None:
+        lo, hi = min(lo, float(mark)), max(hi, float(mark))
+    if hi - lo < 1e-9:
+        lo, hi = lo - 0.5, hi + 0.5
+    counts, edges = np.histogram(v, bins=bins, range=(lo, hi))
+    ml, mb, mt = 34, 28, 8
+    pw, ph = width - ml - 8, height - mt - mb
+    cmax = counts.max() or 1
+    bw = pw / bins
+    X = lambda x: ml + pw * (x - lo) / (hi - lo)
+    out = [f'<svg viewBox="0 0 {width} {height}" width="{width}" role="img">']
+    for t in np.linspace(0, cmax, 3):
+        y = mt + ph * (1 - t / cmax)
+        out.append(
+            f'<line x1="{ml}" x2="{ml + pw}" y1="{y:.1f}" y2="{y:.1f}" stroke="var(--grid)"/>'
+            f'<text x="{ml - 4}" y="{y + 4:.1f}" text-anchor="end">{t:.0f}</text>'
+        )
+    for k, c in enumerate(counts):
+        if not c:
+            continue
+        h = ph * c / cmax
+        out.append(
+            f"<g><title>{edges[k]:.3g}–{edges[k + 1]:.3g}: {c}</title>"
+            f'<rect x="{ml + k * bw + 1:.1f}" y="{mt + ph - h:.1f}" width="{max(bw - 2, 1):.1f}" height="{h:.1f}" rx="2" fill="var(--series-1)"/></g>'
+        )
+    if mark is not None:
+        out.append(
+            f'<line x1="{X(mark):.1f}" x2="{X(mark):.1f}" y1="{mt}" y2="{mt + ph}" stroke="var(--series-2)" stroke-width="2">'
+            f"<title>threshold {mark:g}</title></line>"
+        )
+    for t in np.linspace(lo, hi, 4):
+        out.append(
+            f'<text x="{X(t):.1f}" y="{mt + ph + 14}" text-anchor="middle">{t:.2g}</text>'
+        )
+    out.append(
+        f'<text x="{ml + pw / 2}" y="{height - 2}" text-anchor="middle">{esc(label)}</text></svg>'
+    )
+    return "".join(out)
+
+
+def gains_section(q: WorkQC, cards) -> str:
+    gq = q.gains
+    if not gq:
+        return ""
+    pos, nr, nc = q.grid
+    chans = list(gq["channels"])
+
+    def pct(c, k):
+        v = gq["channels"][c].get(k)
+        return None if v is None else v * 100
+
+    med_before = [pct(c, "median_abs_log_ratio_before") for c in chans]
+    med_after = [pct(c, "median_abs_log_ratio_after") for c in chans]
+    p90_before = [pct(c, "p90_abs_log_ratio_before") for c in chans]
+    p90_after = [pct(c, "p90_abs_log_ratio_after") for c in chans]
+    maps = []
+    for c in chans:
+        tg = gq["channels"][c].get("tile_gain")
+        if not tg:
+            continue
+        vals = dict(zip(gq["tiles"], tg))
+        lo, hi = min(tg), max(tg)
+        grid = grid_from(
+            vals,
+            pos,
+            nr,
+            nc,
+            lambda t, v, c=c: f"{c} tile {t}: gain correction ×{1 / v:.3f} (tile {('brighter' if v > 1 else 'dimmer')} than neighbours by {abs(v - 1) * 100:.1f}%)",
+        )
+        maps.append(
+            f"<h3>{esc(c)}</h3>"
+            + tile_map(
+                grid,
+                lambda v, lo=lo, hi=hi: diverging_color(v, lo, hi),
+                f"tile gains {c}",
+            )
+        )
+    if all(m is not None for m in med_after):
+        cards.append(
+            (
+                "overlap mismatch (median, after)",
+                ", ".join(f"{c} {m:.2f}%" for c, m in zip(chans, med_after)),
+            )
+        )
+    has_bars = all(v is not None for v in med_before + med_after)
+    return (
+        "<h2 id='gains'>Per-tile intensity gains</h2><p class='sub'>Mismatch between neighbouring tiles in their overlaps "
+        "(median and 90th percentile of |log intensity ratio|, %) before and after the per-tile gains "
+        f"(mode {esc(gq['mode'])}, tissue mask {esc(gq.get('mask', ''))}, {gq['n_pairs']} overlapping pairs).</p>"
+        + (
+            legend(["before (median)", "after (median)"])
+            + grouped_bars(chans, ["before", "after"], [med_before, med_after])
+            if has_bars
+            else ""
+        )
+        + table(
+            [
+                "channel",
+                "measurements",
+                "median before",
+                "median after",
+                "p90 before",
+                "p90 after",
+                "gain range",
+            ],
+            [
+                (
+                    c,
+                    gq["channels"][c]["n_measurements"],
+                    fmt(a) + "%",
+                    fmt(b) + "%",
+                    fmt(p, 1) + "%",
+                    fmt(r, 1) + "%",
+                    "–".join(f"{g:.2f}" for g in gq["channels"][c]["gain_range"]),
+                )
+                for c, a, b, p, r in zip(
+                    chans, med_before, med_after, p90_before, p90_after
+                )
+            ],
+        )
+        + "<p class='sub'>Relative brightness of each tile as measured on its overlaps (blue: dimmer, red: brighter than its "
+        "neighbours; fusion divides by this).</p>" + "".join(maps)
+    )
+
+
+def fused_section(q: WorkQC, reader) -> str:
+    figs = []
+    for k, m in enumerate(reader.mips()):
+        name = q.channels[k] if k < len(q.channels) else str(k)
+        figs.append(
+            f"<figure><img src='{gray_png(m)}' alt='fused {esc(name)}'/>"
+            f"<figcaption>{esc(name)}: max projection over z</figcaption></figure>"
+        )
+    return (
+        "<h2 id='fused'>Fused image</h2><p class='sub'>Maximum projection over z at a coarse pyramid level "
+        f"({esc(reader.path)}).</p><div class='imgrow'>" + "".join(figs) + "</div>"
+    )
+
+
+# ---------------------------------------------------------------------------
+# page
+# ---------------------------------------------------------------------------
+
+
+def build(q: WorkQC, summary: dict, cfg: dict, title: str | None = None) -> str:
+    from .seams import FusedReader, seams_section
+
+    title = title or q.work.resolve().name
+    pos, nr, nc = q.grid
+    cards = [
+        ("tiles", f"{q.layout.n_tiles} ({nr} × {nc})"),
+        ("channels", ", ".join(q.channels)),
+    ]
+    parts = []
+
+    def section(name, fn, *a):
+        try:
+            parts.append(fn(*a))
+        except (
+            Exception
+        ) as e:  # noqa: BLE001 (a broken section must not lose the report)
+            log.warning("qc report: %s section failed: %s", name, e, exc_info=True)
+            parts.append(
+                f"<h2>{esc(name)}</h2><p class='sub'>could not build this section: "
+                f"{esc(e.__class__.__name__)}: {esc(e)}</p>"
+            )
+
+    section("Step timings", timings_section, q, cards)
+    section("Channel selection", channels_section, q, cards)
+    section("Flatfield", flatfield_section, q)
+    section("Registration", registration_section, q, cards)
+    section("Per-tile intensity gains", gains_section, q, cards)
+    fused = q.fused_path
+    if fused is not None and fused.exists():
+        reader = None
+        try:
+            reader = FusedReader(fused)
+        except Exception as e:  # noqa: BLE001
+            log.warning("qc report: cannot read %s: %s", fused, e)
+        if reader is not None:
+            section("Fused image", fused_section, q, reader)
+            section("Seams", seams_section, q, reader, cfg)
+    else:
+        parts.append(
+            "<h2 id='fused'>Fused image</h2><p class='sub'>No fused image found "
+            "(not fused yet, or pass it with --fused).</p>"
+        )
+
+    nav = " · ".join(
+        f"<a href='#{a}'>{n}</a>"
+        for a, n in (
+            ("checks", "checks"),
+            ("timings", "timings"),
+            ("channels", "channels"),
+            ("flatfield", "flatfield"),
+            ("registration", "registration"),
+            ("gains", "gains"),
+            ("fused", "fused"),
+            ("seams", "seams"),
+        )
+        if f"id='{a}'" in "".join(parts) or a == "checks"
+    )
+    head = (
+        f"<h1>Stitching QC – {esc(title)}</h1><div class='muted'>generated {datetime.datetime.now():%Y-%m-%d %H:%M} "
+        f"from {esc(q.work.resolve())} · spimprep {esc(summary.get('spimprep_version', ''))}</div>"
+        f"<div class='muted'>{nav}</div>"
+        "<div class='cards'>"
+        + "".join(
+            f"<div class='card'><div class='v'>{esc(v)}</div><div class='l'>{esc(l)}</div></div>"
+            for l, v in cards
+        )
+        + "</div>"
+    )
+    settings = details(
+        "pipeline settings",
+        "<pre style='font-size:12px;white-space:pre-wrap'>"
+        + esc(json.dumps(cfg, indent=1, default=str))
+        + "</pre>",
+    )
+    return (
+        "<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
+        f"<title>Stitching QC – {esc(title)}</title><style>{CSS}{STATUS_CSS}</style></head><body><div class='viz-root'>"
+        f"{head}{checks_section(summary)}{''.join(parts)}{settings}</div></body></html>"
+    )

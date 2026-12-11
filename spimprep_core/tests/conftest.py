@@ -61,3 +61,16 @@ def small_cfg(**overrides):
 @pytest.fixture
 def make_cfg():
     return small_cfg
+
+
+@pytest.fixture(scope="session")
+def run_dirs(synthetic, tmp_path_factory):
+    """One full `run` (including QC) on the synthetic data, shared by tests
+    that only read its outputs."""
+    from spimprep_core import pipeline
+
+    src, truth = synthetic
+    root = tmp_path_factory.mktemp("run")
+    work, out = root / "work", root / "out.ome.zarr"
+    pipeline.run_all(src, out, small_cfg(), work=work)
+    return work, out, truth

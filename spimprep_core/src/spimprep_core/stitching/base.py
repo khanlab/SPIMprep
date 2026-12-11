@@ -207,6 +207,20 @@ class StitchBackend(abc.ABC):
     ) -> dict:
         """Fuse into a multiscale OME-Zarr at out_path; returns run statistics."""
 
+    def fuse_box(
+        self,
+        tiles: TileSet,
+        affines: np.ndarray | None,
+        origin,
+        spacing,
+        shape,
+        registered: bool = True,
+    ) -> np.ndarray:
+        """Optional (QC report): one output box (world origin, spacing, shape;
+        zyx) as a (c, z, y, x) array, with the registration or at the stage
+        positions (registered=False)."""
+        raise NotImplementedError
+
 
 def gain_scaler(gains_npz, n_z: int):
     """tile_scale(i_tile) -> float32 factors (c, z or 1, 1, 1) from a tile gains

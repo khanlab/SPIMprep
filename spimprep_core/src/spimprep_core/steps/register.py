@@ -30,7 +30,7 @@ def background_threshold(tile_means) -> float | None:
     return float(edges[valleys[0]]) if valleys.size else None
 
 
-def tiles_with_sample(darr, channel: int) -> list:
+def tiles_with_sample(darr, channel: int, details: dict | None = None) -> list:
     n_z = darr.shape[2]
     z_step = max(1, n_z // 64)
     import dask
@@ -39,6 +39,10 @@ def tiles_with_sample(darr, channel: int) -> list:
         means = darr[:, channel, ::z_step].mean(axis=(1, 2, 3)).compute()
     thr = background_threshold(means)
     log.info("tile means %s, background threshold %s", np.round(means, 1).tolist(), thr)
+    if details is not None:
+        details.update(
+            tile_means=[round(float(m), 2) for m in means], background_threshold=thr
+        )
     if thr is None:
         return [True] * len(means)
     return [bool(m > thr) for m in means]
@@ -84,8 +88,9 @@ def register(work, cfg: dict) -> dict:
     # the histogram-valley heuristic is unreliable with few tiles (it always
     # drops the dimmest one), so only use it above a minimum tile count
     min_tiles = int(rcfg.get("exclude_background_min_tiles", 8))
+    background = {}
     if rcfg.get("exclude_background_tiles", True) and tiles.n_tiles >= min_tiles:
-        include = tiles_with_sample(tiles.data, reg_channel)
+        include = tiles_with_sample(tiles.data, reg_channel, background)
     else:
         include = [True] * tiles.n_tiles
     log.info(
@@ -100,7 +105,11 @@ def register(work, cfg: dict) -> dict:
     for i, A in enumerate(result.affines):
         log.debug("tile %d translation %s", i, np.round(A[:3, 3], 2).tolist())
     info = dict(
-        result.info, registration_channel=layout.channels[reg_channel], included=include
+        result.info,
+        registration_channel=layout.channels[reg_channel],
+        included=include,
+        quality_threshold=float(rcfg.get("quality_threshold", 0.6)),
+        **background,
     )
     (work / "qc").mkdir(exist_ok=True)
     (work / "qc" / "registration.json").write_text(
