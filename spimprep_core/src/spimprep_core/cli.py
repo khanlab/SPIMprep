@@ -262,6 +262,24 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _common(p)
 
+    p = sub.add_parser(
+        "update",
+        help="update spimprep to the latest release (from PyPI)",
+        description="Look up the latest release on PyPI and update this "
+        "installation (uv tool or pip). Containers and source checkouts get "
+        "instructions instead. A once-a-day check also prints a notice when a "
+        "newer release exists; set SPIMPREP_NO_UPDATE_CHECK=1 to turn it off.",
+    )
+    m = p.add_mutually_exclusive_group()
+    m.add_argument(
+        "--check", action="store_true", help="only report whether one is available"
+    )
+    m.add_argument(
+        "--dry-run", action="store_true", help="print the update command, don't run it"
+    )
+    p.add_argument("-v", "--verbose", action="store_true")
+    p.add_argument("-q", "--quiet", action="store_true")
+
     p = sub.add_parser("config", help="print the resolved configuration (YAML)")
     p.add_argument("work", nargs="?", help="work directory (adds its config.yaml)")
     _common(p)
@@ -312,6 +330,11 @@ def setup_logging(args) -> None:
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     setup_logging(args)
+    from . import update
+
+    if args.command == "update":
+        return update.run_update(check_only=args.check, dry_run=args.dry_run)
+    update.notice()
     cfg = resolve_config(args)
     from . import pipeline
 
