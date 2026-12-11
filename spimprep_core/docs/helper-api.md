@@ -1,6 +1,6 @@
 # `spimprep serve`: local helper API (draft, version 1)
 
-Status: **draft for review**, nothing implemented yet. The browser findings
+Status: **agreed design, version 1**; nothing implemented yet. The browser findings
 come from the spike in [`spike/`](../spike/README.md).
 
 ## Purpose
@@ -42,6 +42,39 @@ spimprep serve [--port 8765] [--allow-origin URL ...] [--root DIR ...]
   calls `GET /api/version`.
 - Runs keep going when the browser tab closes; they stop if the helper is
   stopped (Ctrl+C asks first when runs are active).
+- **One helper per user.** Config, state and runs live in the user's own
+  folders. Several people can use one workstation (e.g. a shared Windows
+  acquisition PC, usually one at a time): each starts their own helper. If
+  another user's helper still holds the port (e.g. fast user switching), the
+  next free port is used; tokens keep the two apart, since every local user can
+  reach 127.0.0.1.
+
+### Config file
+
+Settings that rarely change go in a YAML file; flags override it.
+
+```yaml
+# serve.yaml
+port: 8765
+allow_origins: [https://www.khanlab.ca]   # added to the built-in list
+roots: null          # null = unrestricted; or a list of folders
+max_runs: 1
+open_browser: false
+```
+
+Read in this order, later ones winning:
+
+1. system-wide, for a lab-wide setup: `/etc/spimprep/serve.yaml` (Linux),
+   `/Library/Application Support/spimprep/serve.yaml` (macOS),
+   `%PROGRAMDATA%\spimprep\serve.yaml` (Windows);
+2. per user: `$XDG_CONFIG_HOME/spimprep/serve.yaml` (default
+   `~/.config/spimprep/serve.yaml`), `~/Library/Application Support/spimprep/serve.yaml`,
+   `%APPDATA%\spimprep\serve.yaml`;
+3. `--config FILE`;
+4. flags.
+
+`spimprep serve --print-config` shows the result and which files it came
+from.
 
 **Remote computers** (a workstation, a cluster node): run the helper there
 and forward the port, e.g. `ssh -L 8765:127.0.0.1:8765 workstation`. To
@@ -70,10 +103,10 @@ checked:
    Chromium versions.
 6. **No arbitrary commands**: runs are built from validated fields into a
    `spimprep run` argument list; no shell.
-7. **Files**: read-only. With `--root DIR` (repeatable), `/api/fs` and
-   `/files` only reach paths under those folders (after resolving symlinks).
-   Without it, whatever the user can read (it is their own computer, behind
-   the token).
+7. **Files**: read-only and **unrestricted by default**: whatever the user
+   can read (it is their own computer, behind the token). `--root DIR`
+   (repeatable, or `roots:` in the config) limits `/api/fs` and `/files` to
+   those folders (after resolving symlinks), e.g. on a shared server.
 
 Browser side (from the spike, Chrome 159 and Firefox on Linux): a public site
 needs the user's **"local network access"** permission to reach 127.0.0.1. Until it's granted,
@@ -277,10 +310,16 @@ it has to exit for the update to replace its files). The site then shows
   above (step start/end, per-tile import, per-block fusion, QC result). The
   helper tails that file and gives every line a `seq`. This is also useful
   without the helper (scripts, the drop-folder automation in #84).
-- **Run records**: the helper keeps one JSON file per run in its state folder
-  (`~/.local/state/spimprep/runs/`, `%LOCALAPPDATA%\spimprep\runs\`): request,
-  command, pid, work folder. On start it marks runs whose process is gone as
-  `interrupted`.
+- **Run records**: the helper keeps one JSON file per run in the user's state
+  folder (`$XDG_STATE_HOME/spimprep/runs/`, default
+  `~/.local/state/spimprep/runs/`; `~/Library/Application Support/spimprep/runs/`;
+  `%LOCALAPPDATA%\spimprep\runs\`): request, command, pid, work folder,
+  events. On start:
+  - runs that were `running` but whose process is gone become `interrupted`
+    (not restarted automatically);
+  - runs still `queued` are **queued again**, in their old order, with a note
+    event (`{"type": "note", "message": "queued again after the helper
+    restarted at …"}`) that the runs panel shows.
 - Runs execute as `spimprep run …` subprocesses (not in the helper process),
   one at a time by default (`--max-runs`).
 
@@ -298,16 +337,16 @@ it has to exit for the update to replace its files). The site then shows
 - Tests against a fake helper in CI; an end-to-end test with the real
   `spimprep serve` on the small test acquisition.
 
-## Open questions
+## Decisions (2026-12)
 
-1. Default `--root`: unrestricted (simple), or home + drives only?
-2. Should the helper remember the allowlist and port in a config file, or
-   only take flags?
-3. Run queue across restarts: re-queue `queued` runs on the next start, or
-   drop them?
-4. Safari: not tried yet (Firefox works with the permission) (see the spike notes). If either can't
-   reach 127.0.0.1 from an https page, the fallback is the helper serving a
-   copy of the site from its own origin.
-5. One helper per computer, or per user? (Ports clash when two users share a
-   workstation; the token keeps them apart, but the second gets another
-   port.)
+1. File access is unrestricted by default; `--root` / `roots:` restricts it.
+2. A config file (system-wide, then per user) for port, allowlist, roots and
+   run limit; flags override it.
+3. Queued runs are queued again after a restart, with a note; interrupted runs
+   are not restarted automatically.
+4. Safari is not a requirement (stitching runs on Windows and Linux). Chrome,
+   Firefox (both tried) and Edge (Chromium) need the one-time local network
+   access permission. No fallback of serving the site from the helper is
+   planned.
+5. One helper per user; several users can share a workstation, each with their
+   own helper, config, state and token.

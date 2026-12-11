@@ -77,7 +77,8 @@ auto_allow`) and reached the helper:
 
 ## Not tried yet
 
-- **Safari** (macOS): Playwright's WebKit is not installed here. Try by hand: start `helper_spike.py`, open
+- **Safari** (macOS): not a requirement (stitching runs on Windows and
+  Linux), so not tried. To try it anyway: start `helper_spike.py`, open
   https://www.khanlab.ca/mind-spim-qc/, open the developer console and paste
   `console-test.js` (it prints one line per call).
 - Real Chrome/Edge on Windows: the wording of the permission prompt, and
