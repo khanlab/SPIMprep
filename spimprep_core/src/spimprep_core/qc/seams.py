@@ -294,13 +294,10 @@ def stage_fuser(q, cfg):
     with the same gains as the fusion. None without the tile zarr."""
     from ..stitching import get_backend
     from ..steps import gains as tile_gains
-    from ..steps.flatfield import fusion_input
+    from ..steps.flatfield import tile_source
     from ..steps.register import tileset
 
-    from pathlib import Path
-
-    src = fusion_input(q.work, cfg)
-    if not Path(src).exists():
+    if not tile_source(q.work, cfg).exists():
         return None
     gains_npz = q.work / tile_gains.GAINS_NPZ
     use_gains = (cfg.get("intensity_normalization") or {}).get(

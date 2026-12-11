@@ -262,3 +262,72 @@ def test_version_single_source():
     import spimprep_core
 
     assert importlib.metadata.version("spimprep-core") == spimprep_core.__version__
+
+
+def test_flatfield_on_read_matches_written_values(tmp_path):
+    """tiles.correct (flatfield + gains in one pass) gives the values of
+    writing the corrected tiles (flatfield apply) and scaling them
+    (_scale_block); TileArray indexing matches numpy indexing."""
+    from spimprep_core.stitching.base import _scale_block
+    from spimprep_core.tiles import Correction, TileSource, correct
+    from spimprep_core.zarr_utils import create_array
+
+    rng = np.random.default_rng(1)
+    shape = (2, 2, 12, 20, 16)
+    raw = rng.integers(0, 65535, shape, dtype=np.uint16)
+    raw[0, 0, 0, 0, :4] = [0, 1, 65535, 65534]
+    flat = rng.uniform(0.3, 1.7, (2, 20, 16)).astype(np.float32)
+    dark = rng.uniform(0, 30, (2, 20, 16)).astype(np.float32)
+    for dk in (None, dark):
+        y = raw.astype(np.float32)  # as flatfield.apply
+        if dk is not None:
+            y -= dk[:, None]
+        y /= flat[:, None]
+        np.clip(y, 0, 65535, out=y)
+        written = y.astype(np.uint16)
+        d = None if dk is None else dk[:, None]
+        np.testing.assert_array_equal(correct(raw[0], flat[:, None], d), written[0])
+        f = rng.uniform(0.6, 1.6, (2, 12, 1, 1)).astype(np.float32)
+        np.testing.assert_array_equal(
+            correct(raw[1], flat[:, None], d, f), _scale_block(written[1], f)
+        )
+
+    path = tmp_path / "raw.zarr"
+    a = create_array(path, shape, (1, 1, 4, 10, 16), shards=(1, 1, 8, 20, 16))
+    a[:] = raw
+    dirs = []
+    for c in range(2):
+        d_ = tmp_path / f"m{c}"
+        d_.mkdir()
+        np.savez(d_ / "profiles.npz", flatfield=flat[c], darkfield=dark[c])
+        dirs.append(d_)
+    src = TileSource(str(path), Correction.from_model_dirs(dirs, (20, 16)))
+    ta = src.open()
+    assert ta.chunks == (1, 1, 8, 20, 16)
+    y = raw.astype(np.float32) - dark[None, :, None]
+    y /= flat[None, :, None]
+    full = np.clip(y, 0, 65535).astype(np.uint16)
+    for key in [
+        (1, 0, 3),
+        (slice(None), 1, slice(2, 9, 3), slice(None, None, 4), slice(1, 15, 2)),
+        (0, slice(None), 5, 7),
+        (Ellipsis, 3),
+        np.int64(1),
+    ]:
+        np.testing.assert_array_equal(ta[key], full[key], err_msg=str(key))
+    np.testing.assert_array_equal(src.dask()[1, :, 4:11].compute(), full[1, :, 4:11])
+
+
+def test_raw_chunking():
+    from spimprep_core.steps.import_tiles import raw_chunking
+
+    assert raw_chunking({}, (1718, 2560, 224)) == (
+        (256, 256, 224),
+        (16, 256, 224),
+    )
+    assert raw_chunking({"shard_zyx": [32, 128, 128], "chunk_z": 8}, (20, 50, 300)) == (
+        (24, 50, 128),
+        (8, 50, 128),
+    )
+    with pytest.raises(ValueError):
+        raw_chunking({"shard_zyx": [256, 256, 256], "chunk_z": 24}, (1000, 64, 64))

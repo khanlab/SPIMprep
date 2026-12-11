@@ -16,12 +16,12 @@ import time
 from pathlib import Path
 
 import numpy as np
-import zarr
 
 from .. import normalize as inorm
 from .. import parallel
 from ..config import n_workers
 from ..layout import TileLayout
+from ..tiles import as_tile_source
 
 log = logging.getLogger("spimprep")
 
@@ -45,7 +45,7 @@ def _score(p, z, i, j, si, sj, ext):
     from scipy import ndimage as ndi
 
     if _W["arr"] is None:
-        _W["arr"] = zarr.open_array(_W["path"], mode="r")
+        _W["arr"] = _W["path"].open()
     a, ds = _W["arr"], _W["ds"]
     A = a[i, :, z, si[0] : si[0] + ext[0] : ds, si[1] : si[1] + ext[1] : ds].astype(
         np.float32
@@ -85,7 +85,8 @@ def score_channels(zarr_path, layout: TileLayout, cfg: dict, out_json=None) -> d
     min_tissue_frac = float(opts.get("min_tissue_fraction", 0.2))
     stains = list(layout.channels)
 
-    arr = zarr.open_array(str(zarr_path), mode="r")
+    src = as_tile_source(zarr_path)
+    arr = src.open()
     n_tiles, n_ch, nz, ny, nx = arr.shape
     spacing = layout.spacing()
     origins = layout.origins()
@@ -137,7 +138,7 @@ def score_channels(zarr_path, layout: TileLayout, cfg: dict, out_json=None) -> d
         tasks,
         n_workers(cfg),
         initializer=_init,
-        initargs=(str(zarr_path), thr, ds, max_shift_px, min_tissue_frac),
+        initargs=(src, thr, ds, max_shift_px, min_tissue_frac),
         label="channel scoring",
         n_reports=4,
     )

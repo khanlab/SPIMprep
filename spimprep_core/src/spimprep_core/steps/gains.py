@@ -16,12 +16,12 @@ import time
 from pathlib import Path
 
 import numpy as np
-import zarr
 
 from .. import normalize as inorm
 from .. import parallel
 from ..config import n_workers
 from ..layout import TileLayout
+from ..tiles import as_tile_source
 
 log = logging.getLogger("spimprep")
 
@@ -39,7 +39,7 @@ def _init(path, mask_ch, thr, z_step, ds, sigma):
 
 def _measure(p, b, i, j, za0, za1, dz, si, sj, ext):
     if _W["arr"] is None:
-        _W["arr"] = zarr.open_array(_W["path"], mode="r")
+        _W["arr"] = _W["path"].open()
     a, ds, zs = _W["arr"], _W["ds"], _W["z_step"]
     (ya, xa), (yb, xb), (ey, ex) = si, sj, ext
     A = a[i, :, za0:za1:zs, ya : ya + ey : ds, xa : xa + ex : ds]
@@ -71,7 +71,8 @@ def estimate_gains(
     z_smooth_bins = float(opts.get("z_smooth_bins", 1.0))
     ridge = float(opts.get("ridge", 0.05))
 
-    arr = zarr.open_array(str(zarr_path), mode="r")
+    src = as_tile_source(zarr_path)
+    arr = src.open()
     n_tiles, n_ch, n_z, n_y, n_x = arr.shape
     # z bins: at least z_bin planes, a multiple of the zarr z chunk
     zc = int(arr.chunks[2])
@@ -136,7 +137,7 @@ def estimate_gains(
         tasks,
         n_workers(cfg),
         initializer=_init,
-        initargs=(str(zarr_path), mask_ch, thr, z_step, ds, sigma),
+        initargs=(src, mask_ch, thr, z_step, ds, sigma),
         label="tile gains",
         n_reports=4,
     )

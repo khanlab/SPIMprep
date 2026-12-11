@@ -164,6 +164,7 @@ class TranslationFuser:
         blending_widths=None,
     ):
         self.source = tiles.source
+        self.correction = getattr(tiles, "correction", None)
         self.data = None if tiles.source is not None else tiles.data
         self.n_tiles = tiles.n_tiles
         self.tile_shape = tuple(int(n) for n in tiles.data.shape[1:])  # c z y x
@@ -214,6 +215,7 @@ class TranslationFuser:
                 self.dtype,
                 self.factors[i],
                 chunks=self.tile_chunks,
+                correction=self.correction,
             )
         return r
 

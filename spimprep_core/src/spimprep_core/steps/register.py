@@ -7,14 +7,13 @@ import json
 import logging
 from pathlib import Path
 
-import dask.array as da
 import numpy as np
 
 from ..layout import TileLayout
 from ..stitching import TileSet, get_backend
 from . import channels as channel_scoring
 from . import gains as tile_gains
-from .flatfield import fusion_input
+from .flatfield import tile_source
 
 log = logging.getLogger("spimprep")
 
@@ -60,26 +59,27 @@ def load_affines(path, n_tiles: int) -> np.ndarray:
 def tileset(work, cfg, layout: TileLayout, gains_npz=None) -> TileSet:
     from ..stitching import gain_scaler
 
-    src = fusion_input(work, cfg)
-    darr = da.from_zarr(src)
+    src = tile_source(work, cfg)
+    darr = src.dask()
     return TileSet(
         data=darr,
         origins=layout.origins(),
         spacing=layout.spacing(),
         channels=list(layout.channels),
         tile_scale=gain_scaler(gains_npz, int(darr.shape[2])) if gains_npz else None,
-        source=src,
+        source=src.path,
+        correction=src.correction,
     )
 
 
 def register(work, cfg: dict) -> dict:
     work = Path(work)
     layout = TileLayout.load(work)
-    zarr_path = fusion_input(work, cfg)
-    log.info("registering %s", zarr_path)
+    src = tile_source(work, cfg)
+    log.info("registering %s", src.describe())
 
     scores = channel_scoring.score_channels(
-        zarr_path, layout, cfg, out_json=work / channel_scoring.CHANNEL_JSON
+        src, layout, cfg, out_json=work / channel_scoring.CHANNEL_JSON
     )
     reg_channel = int(scores["selected_index"])
 
@@ -127,7 +127,7 @@ def register(work, cfg: dict) -> dict:
     gains_npz = work / tile_gains.GAINS_NPZ
     if cfg["intensity_normalization"].get("enabled", True):
         tile_gains.estimate_gains(
-            zarr_path,
+            src,
             layout,
             result.affines,
             cfg,

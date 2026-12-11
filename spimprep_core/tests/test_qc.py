@@ -37,8 +37,9 @@ def test_run_writes_summary_and_report(run_dirs):
 def test_step_records(run_dirs):
     work, _, _ = run_dirs
     timings = json.loads((work / "qc" / "timings.json").read_text())
-    for step in ("import", "flatfield fit", "flatfield apply", "register", "fuse"):
+    for step in ("import", "flatfield fit", "register", "fuse"):
         assert timings[step]["seconds"] >= 0
+    assert "flatfield apply" not in timings  # applied on read
     imp = json.loads((work / "qc" / "import.json").read_text())
     assert len(imp["tiles"]) == 6 and all(min(t["max"]) > 0 for t in imp["tiles"])
     reg = json.loads((work / "qc" / "registration.json").read_text())

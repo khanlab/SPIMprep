@@ -3,8 +3,9 @@
 fit:   one model per channel, from a random sample of z-planes over all tiles,
        block-averaged before fitting (NaN padding, so tile widths that are not a
        multiple of the factor do not get a dark edge).
-apply: corrected = (raw - darkfield) / flatfield, clipped to uint16, written in
-       3D chunks (the fusion input).
+apply: corrected = (raw - darkfield) / flatfield, clipped to uint16. By default
+       applied on read by every later step (see spimprep_core.tiles); with
+       flatfield.write_corrected, written to flatcorr.zarr in 3D chunks instead.
 """
 
 from __future__ import annotations
@@ -277,8 +278,19 @@ def _apply_slab(t: int, c: int, z0: int) -> int:
     return im.size * 2
 
 
-def apply(work, cfg: dict) -> str:
+def apply(work, cfg: dict) -> str | None:
+    """Write flatcorr.zarr (flatfield.write_corrected); otherwise nothing to do:
+    the correction is applied on read."""
     work = Path(work)
+    if not write_corrected(cfg):
+        if (work / FLATCORR_ZARR).exists():
+            log.warning(
+                "%s is not used (flatfield.write_corrected is off); "
+                "the correction is applied on read",
+                work / FLATCORR_ZARR,
+            )
+        log.info("flatfield correction is applied on read (no corrected copy)")
+        return None
     src_path = str(work / "raw.zarr")
     dst_path = str(work / FLATCORR_ZARR)
     src = zarr.open_array(src_path, mode="r")
@@ -314,9 +326,30 @@ def apply(work, cfg: dict) -> str:
     return dst_path
 
 
-def fusion_input(work, cfg: dict) -> str:
-    """Path of the tile zarr used for registration and fusion."""
+def write_corrected(cfg: dict) -> bool:
+    return bool(cfg["flatfield"].get("write_corrected", False))
+
+
+def tile_source(work, cfg: dict):
+    """The tiles read by registration, gains, fusion and the QC: raw.zarr with
+    the flatfield profiles applied on read, or the written flatcorr.zarr with
+    flatfield.write_corrected (raw.zarr as is when flatfield correction is off
+    or has not been fitted)."""
+    from ..tiles import Correction, TileSource
+
     work = Path(work)
-    if cfg["flatfield"].get("enabled", True) and (work / FLATCORR_ZARR).exists():
-        return str(work / FLATCORR_ZARR)
-    return str(work / "raw.zarr")
+    raw = work / "raw.zarr"
+    if not cfg["flatfield"].get("enabled", True):
+        return TileSource(str(raw))
+    if write_corrected(cfg):
+        if (work / FLATCORR_ZARR).exists():
+            return TileSource(str(work / FLATCORR_ZARR))
+        log.warning("no %s in %s: reading uncorrected tiles", FLATCORR_ZARR, work)
+        return TileSource(str(raw))
+    arr = zarr.open_array(str(raw), mode="r")
+    n_chans, n_y, n_x = arr.shape[1], arr.shape[3], arr.shape[4]
+    dirs = [model_dir(work, c) for c in range(n_chans)]
+    if not all((d / "profiles.npz").exists() for d in dirs):
+        log.warning("no flatfield profiles in %s: reading uncorrected tiles", work)
+        return TileSource(str(raw))
+    return TileSource(str(raw), Correction.from_model_dirs(dirs, (n_y, n_x)))

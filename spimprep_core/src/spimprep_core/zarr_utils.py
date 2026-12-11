@@ -20,8 +20,11 @@ def compressor(spec: dict | None = None):
     )
 
 
-def create_array(path, shape, chunks, dtype="uint16", compressor_spec=None):
-    """Create (overwrite) a zarr v3 array on local disk."""
+def create_array(
+    path, shape, chunks, dtype="uint16", compressor_spec=None, shards=None
+):
+    """Create (overwrite) a zarr v3 array on local disk (sharded if shards is
+    given: one file per shard, holding chunks)."""
     p = Path(path)
     if p.exists():
         shutil.rmtree(p)
@@ -29,6 +32,7 @@ def create_array(path, shape, chunks, dtype="uint16", compressor_spec=None):
         store=str(p),
         shape=tuple(int(s) for s in shape),
         chunks=tuple(int(c) for c in chunks),
+        shards=None if shards is None else tuple(int(c) for c in shards),
         dtype=dtype,
         compressors=compressor(compressor_spec),
         fill_value=0,

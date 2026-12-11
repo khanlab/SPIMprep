@@ -48,6 +48,8 @@ def small_cfg(**overrides):
         "registration.registration_binning": {"z": 1, "y": 1, "x": 1},
         "fusion.output_chunksize": {"z": 32, "y": 128, "x": 128},
         "flatfield.out_chunks": [32, 128, 128],
+        "import.shard_zyx": [32, 128, 128],
+        "import.chunk_z": 8,
         "intensity_normalization.z_bin": 32,
         "intensity_normalization.z_step": 2,
         "intensity_normalization.downsample": 1,
