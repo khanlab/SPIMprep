@@ -86,6 +86,28 @@ comments there). Release notes are on the
 [releases page](https://github.com/khanlab/SPIMprep/releases) (`spimprep-core-v*`);
 release steps are in [RELEASING.md](RELEASING.md).
 
+### Update
+
+```
+spimprep update            # update to the latest release
+spimprep update --check    # only report whether there is one
+spimprep update --dry-run  # print the command it would run
+```
+
+It looks up the latest release on PyPI and updates the way spimprep was
+installed: `uv tool upgrade spimprep-core` for an unpinned uv install; for a
+pinned one, the install command again with the new version and its lock file;
+`pip install --upgrade` for pip. In a container or a source checkout it prints
+what to do instead. On Windows the update runs in a new window after
+`spimprep` exits (Windows can't replace the files of a running program).
+
+Commands also print a notice when a newer release exists. The check runs at
+most once a day, in the background, and never delays a command; set
+`SPIMPREP_NO_UPDATE_CHECK=1` to turn it off (e.g. on offline clusters).
+
+The [SPIM QC install page](https://www.khanlab.ca/mind-spim-qc/install.html)
+shows the install and update commands for each platform.
+
 ## Use
 
 Run the whole pipeline:
