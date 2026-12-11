@@ -110,3 +110,33 @@ imaris:
   # (faster when the output is on a network filesystem): null (write in place),
   # "work" (WORK/ims_staging) or a folder
   staging_dir: null
+
+# Stitching QC: automatic checks (WORK/qc/summary.json, pass/flag per check)
+# and an HTML report. `spimprep run` does both at the end (report next to the
+# output: <output>_qc.html); `spimprep qc WORK [REPORT]` on any work directory.
+qc:
+  enabled: true # run the checks at the end of `spimprep run`
+  report: true # and write the HTML report
+  thresholds:
+    max_missing_tiles: 0 # grid positions without a tile (inside the mosaic's rows x columns)
+    max_empty_tiles: 0 # tiles with (nearly) all-zero voxels in every channel
+    empty_zero_fraction: 0.99 # ... at least this fraction of zero voxels
+    min_channel_score: 0.3 # registration channel: overlap NCC x tissue coverage
+    min_channel_ncc: 0.5 # registration channel: median overlap NCC
+    min_pairs_kept: 0.5 # fraction of registration pairs that pass the quality filter
+    max_median_residual_px: 2.0 # pair residuals after the global resolution, in-plane voxels
+    max_residual_px: 10.0
+    max_shift_overlap_fraction: 0.5 # registration shift between neighbours across
+    # their seam, as a fraction of the overlap width
+    gain_range: [0.67, 1.5] # per-tile gains (any channel) outside: flag
+    max_median_mismatch: 0.03 # overlap |log ratio| after gains, median (any channel)
+    max_p90_mismatch: 0.15 # ... 90th percentile
+  # full-resolution crops of the fused image around tile seams (report only)
+  seams:
+    n: 8 # seams shown (spread from the median to the largest mismatch after gains)
+    pairs: [] # tile pairs to always show, e.g. [[3, 4]]
+    length_px: 1024 # along the seam
+    margin_px: 200 # on each side of the overlap
+    z_slab: 32 # z planes in the maximum projection
+    min_tissue: 0.5 # only overlaps with at least this tissue coverage
+    unregistered: true # also fuse the same box at stage positions (needs the tile zarr)

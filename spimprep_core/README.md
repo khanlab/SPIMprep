@@ -142,6 +142,43 @@ in this order, later ones winning:
 3. `--config` files;
 4. flags.
 
+### Quality control
+
+`spimprep run` ends with a QC step: automatic checks written to
+`WORK/qc/summary.json`, and an HTML report next to the output
+(`sample_qc.html`). For a work directory from separate steps:
+
+```
+spimprep qc work                  # report: work/qc/report.html
+spimprep qc work report.html --fused sample.ims
+spimprep qc work --no-report --strict   # exit status 3 if a check is flagged
+```
+
+Each check is `pass`, `flag` (look at the result before using it) or `skip`
+(its input is missing). `summary.json` has the overall `status`, the list of
+flagged checks and, per check, the value, the limit and a message, for a
+controller or a notification:
+
+| check | flags when |
+|---|---|
+| `tiles_missing` | grid positions without a tile (inside the mosaic's rows × columns) |
+| `tiles_empty` | a tile is (nearly) all zero in every channel |
+| `channel_score` | the registration channel's overlap score or median NCC is low |
+| `registration_pairs` | too few tile pairs pass the registration quality filter |
+| `registration_residuals` | pairwise registrations disagree with the global solution (in-plane voxels) |
+| `tile_displacement` | registration moved neighbours apart by a large fraction of their overlap |
+| `gain_range` | a per-tile intensity gain is outside the range |
+| `overlap_mismatch` | intensities still differ in the overlaps after the gains |
+| `fused` | the fused output is missing |
+
+The limits are under `qc.thresholds` (`spimprep config`; change them with
+`--set qc.thresholds.min_pairs_kept=0.7`). The report shows the checks, step
+timings, channel scores, flatfields, registration corrections, pair qualities
+and residuals, tile gains, a fused overview and full-resolution crops around
+seams, next to the same crop fused at the stage positions (`qc.seams`; needs
+the tile zarr, so run it before `--clean-work` removes them; `spimprep run`
+does).
+
 ### Work directory
 
 | file | contents |
@@ -153,7 +190,7 @@ in this order, later ones winning:
 | `affines.npz` | registration affine per tile (`tile_<i>`, 4×4, world zyx in µm) |
 | `tilegains.npz` | per-tile intensity gains |
 | `fused.ome.zarr` | fused image when only `.ims` output was asked for (deleted at the end) |
-| `qc/` | `channelscores.json`, `registration.json`, `tilegains.json`, `fusionstats.json`, `provenance.json` |
+| `qc/` | per-step QC (`import.json`, `channelscores.json`, `registration.json`, `tilegains.json`, `fusionstats.json`, `timings.json`), `summary.json` (checks), `report.html`, `provenance.json` |
 
 `--clean-work` (with `run`) deletes the two tile zarrs at the end.
 
@@ -217,8 +254,6 @@ with `--set registration.backend=name`.
 - Blaze per-plane files (`..._xyz-Table Z####.ome.tif`).
 - Single-tile acquisitions.
 - Imaris input.
-- The HTML stitching QC report of the Snakemake pipeline (the QC JSONs are
-  written).
 
 ## Tests
 

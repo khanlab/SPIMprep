@@ -237,6 +237,31 @@ def build_parser() -> argparse.ArgumentParser:
     _imaris_opts(p)
     _common(p)
 
+    p = sub.add_parser(
+        "qc",
+        help="stitching QC of a work directory: checks (WORK/qc/summary.json) "
+        "and an HTML report",
+    )
+    p.add_argument("work")
+    p.add_argument(
+        "report",
+        nargs="?",
+        help="HTML report path (default: WORK/qc/report.html)",
+    )
+    p.add_argument(
+        "--fused",
+        metavar="PATH",
+        help="fused image (.ome.zarr or .ims; default: the output the fuse step wrote)",
+    )
+    p.add_argument("--no-report", action="store_true", help="checks only")
+    p.add_argument("--title", help="report title (default: the work folder's name)")
+    p.add_argument(
+        "--strict",
+        action="store_true",
+        help="exit with status 3 when a check is flagged",
+    )
+    _common(p)
+
     p = sub.add_parser("config", help="print the resolved configuration (YAML)")
     p.add_argument("work", nargs="?", help="work directory (adds its config.yaml)")
     _common(p)
@@ -311,6 +336,22 @@ def main(argv=None) -> int:
         pipeline.run_register(args.work, cfg)
     elif args.command == "fuse":
         pipeline.run_fuse(args.work, args.output, cfg, formats=args.formats)
+    elif args.command == "qc":
+        summary = pipeline.run_qc(
+            args.work,
+            report=False if args.no_report else args.report,
+            cfg=cfg,
+            fused=args.fused,
+            title=args.title,
+        )
+        sys.stdout.write(
+            f"{summary['status']}: {summary['n_flags']} flagged"
+            + (f" ({', '.join(summary['flags'])})" if summary["flags"] else "")
+            + (f"\nreport: {summary['report']}" if summary.get("report") else "")
+            + "\n"
+        )
+        if args.strict and summary["status"] != "pass":
+            return 3
     elif args.command == "convert":
         pipeline.run_convert(
             args.input,
