@@ -308,6 +308,53 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-v", "--verbose", action="store_true")
     p.add_argument("-q", "--quiet", action="store_true")
 
+    p = sub.add_parser(
+        "serve",
+        help="local helper for the SPIM QC site (browse, read and check folders)",
+        description="Start a helper on 127.0.0.1 that the SPIM QC site can use to "
+        "browse folders, read files and check acquisitions on this computer. "
+        "Prints a link with a new token; every request needs that token. "
+        "Settings: serve.yaml (system-wide, then per user), --config, then flags; "
+        "see --print-config.",
+    )
+    p.add_argument(
+        "--port",
+        type=int,
+        help="first port to try (default 8765; the next free one up to +10 is used)",
+    )
+    p.add_argument(
+        "--allow-origin",
+        dest="allow_origins",
+        action="append",
+        metavar="URL",
+        help="also allow this site, e.g. https://example.org (repeatable)",
+    )
+    p.add_argument(
+        "--root",
+        dest="roots",
+        action="append",
+        metavar="DIR",
+        help="only give access to these folders (repeatable; default: all files "
+        "you can read)",
+    )
+    p.add_argument("--max-runs", type=int, help="runs at the same time (default 1)")
+    p.add_argument("--site-url", help="page the printed link opens")
+    p.add_argument("--config", metavar="FILE", help="settings file (serve.yaml)")
+    p.add_argument(
+        "--open",
+        dest="open_browser",
+        action="store_const",
+        const=True,
+        help="open the link in the default browser",
+    )
+    p.add_argument(
+        "--print-config",
+        action="store_true",
+        help="print the resolved settings and where they came from, then exit",
+    )
+    p.add_argument("-v", "--verbose", action="store_true")
+    p.add_argument("-q", "--quiet", action="store_true")
+
     p = sub.add_parser("config", help="print the resolved configuration (YAML)")
     p.add_argument("work", nargs="?", help="work directory (adds its config.yaml)")
     _common(p)
@@ -363,6 +410,19 @@ def main(argv=None) -> int:
     if args.command == "update":
         return update.run_update(check_only=args.check, dry_run=args.dry_run)
     update.notice()
+    if args.command == "serve":
+        from . import serve
+
+        keys = (
+            "port",
+            "allow_origins",
+            "roots",
+            "max_runs",
+            "site_url",
+            "open_browser",
+        )
+        overrides = {k: getattr(args, k) for k in keys if getattr(args, k) is not None}
+        return serve.run(args.config, overrides, print_config=args.print_config)
     from . import events
 
     with events.session(getattr(args, "events", None)):
