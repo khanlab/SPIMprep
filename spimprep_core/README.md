@@ -184,15 +184,15 @@ does).
 | file | contents |
 |---|---|
 | `layout.json` | tiles, channels, stage positions (µm), voxel spacing |
-| `raw.zarr` | imported tiles (tile, channel, z, y, x) |
-| `flatfield/channel-NN/` | BaSiC models |
-| `flatcorr.zarr` | corrected tiles (the registration/fusion input) |
+| `raw.zarr` | imported tiles (tile, channel, z, y, x); sharded: 256³ shards (`import.shard_zyx`) of 16-plane chunks (`import.chunk_z`) |
+| `flatfield/channel-NN/` | BaSiC models; applied to `raw.zarr` on read by every later step |
+| `flatcorr.zarr` | corrected tiles, only with `flatfield.write_corrected` (`--write-corrected`) |
 | `affines.npz` | registration affine per tile (`tile_<i>`, 4×4, world zyx in µm) |
 | `tilegains.npz` | per-tile intensity gains |
 | `fused.ome.zarr` | fused image when only `.ims` output was asked for (deleted at the end) |
 | `qc/` | per-step QC (`import.json`, `channelscores.json`, `registration.json`, `tilegains.json`, `fusionstats.json`, `timings.json`), `summary.json` (checks), `report.html`, `provenance.json` |
 
-`--clean-work` (with `run`) deletes the two tile zarrs at the end.
+`--clean-work` (with `run`) deletes the tile zarr(s) at the end.
 
 ### Provenance
 
