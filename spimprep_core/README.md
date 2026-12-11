@@ -201,6 +201,39 @@ seams, next to the same crop fused at the stage positions (`qc.seams`; needs
 the tile zarr, so run it before `--clean-work` removes them; `spimprep run`
 does).
 
+### Progress events
+
+`--events FILE` (on `run` and on each step) appends events to FILE as they
+happen, one JSON object per line (NDJSON, flushed per line; `-` writes to
+stdout), for scripts and controllers that follow a run:
+
+```
+{"t": "2026-12-11T13:42:47.686-05:00", "type": "step", "step": "import", "status": "start"}
+{"t": "...", "type": "progress", "step": "import", "done": 3, "total": 12, "unit": "tile slabs"}
+{"t": "...", "type": "log", "level": "INFO", "message": "imported 1.32 GB in 27.3s (0.05 GB/s)"}
+{"t": "...", "type": "step", "step": "import", "status": "end", "seconds": 28.7}
+...
+{"t": "...", "type": "qc", "status": "flag", "n_flags": 1, "flags": ["registration_residuals"], "report": "..."}
+{"t": "...", "type": "state", "state": "done"}
+```
+
+| type | fields |
+|---|---|
+| `step` | `step` (import, flatfield, register, fuse, imaris, qc, convert), `status` (`start`; `end` with `seconds`; `failed` with `error`) |
+| `progress` | `step`, `done`, `total`, `unit`, and `stage` when a step has several parts (counts restart per stage) |
+| `log` | `level`, `message`: the log lines (at the `-v` / `-q` level) |
+| `qc` | `status`, `n_flags`, `flags`, `report` |
+| `state` | `done`, or `failed` with `error`: the last event of each command |
+
+Progress units: import, tile slabs (tile × channel × z-shard); flatfield,
+channels (stages `sample` and `fit`) and tile slabs (`apply`, only with
+`--write-corrected`); register, samples (`channel scoring`, `tile gains`) and
+a single unit for `registration`; fuse, output blocks; imaris, z slabs (over
+all channels). There is at most one progress event per 0.5 s per step and
+stage, plus the last one (`done == total`). Pool workers write nothing:
+progress is counted in the main process. Separate step commands can share one
+file.
+
 ### Work directory
 
 | file | contents |

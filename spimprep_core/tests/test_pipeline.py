@@ -7,7 +7,7 @@ import pytest
 import zarr
 
 import spimprep_core
-from spimprep_core import cli, pipeline, provenance
+from spimprep_core import cli, events, pipeline, provenance
 from spimprep_core.io import omezarr
 from spimprep_core.io.imaris import read_provenance as read_ims_provenance
 from spimprep_core.layout import TileLayout
@@ -150,7 +150,10 @@ def test_cli_steps_spawn(synthetic, tmp_path):
     """Per-step CLI with spawn workers (the macOS/Windows code path)."""
     src, _ = synthetic
     work, out = tmp_path / "w", tmp_path / "o.ome.zarr"
+    events_file = tmp_path / "events.ndjson"
     common = [
+        "--events",
+        str(events_file),
         "-j",
         "2",
         "--start-method",
@@ -188,6 +191,11 @@ def test_cli_steps_spawn(synthetic, tmp_path):
     assert cli.main(["flatfield", str(work), *common]) == 0
     assert cli.main(["register", str(work), "--binning", "2", *common]) == 0
     assert cli.main(["fuse", str(work), str(out), *common]) == 0
+    # every command appended its events (spawned workers write none)
+    evs = events.read(events_file)
+    assert [e["state"] for e in evs if e["type"] == "state"] == ["done"] * 4
+    ends = [e["step"] for e in evs if e["type"] == "step" and e["status"] == "end"]
+    assert ends == ["import", "flatfield", "register", "fuse"]
     layout = TileLayout.load(work)
     assert layout.n_tiles == 4
     g = zarr.open_group(str(out), mode="r")
@@ -201,7 +209,9 @@ def test_fuse_imaris_outputs(run_dirs, tmp_path):
     import h5py
 
     work, out, _ = run_dirs
+    events_file = tmp_path / "events.ndjson"
     common = ["--set", "fusion.backend=numpy", "--ims-workers", "2"]
+    common += ["--events", str(events_file)]
     base = tmp_path / "both"
     assert (
         cli.main(
@@ -232,6 +242,10 @@ def test_fuse_imaris_outputs(run_dirs, tmp_path):
         assert names == ["Abeta", "PI"]
         info = f["DataSetInfo/SPIMprep"].attrs
         assert info["Version"].tobytes().decode() == spimprep_core.__version__
+    evs = events.read(events_file)
+    slabs = [e for e in evs if e["type"] == "progress" and e["step"] == "imaris"]
+    assert slabs and slabs[-1]["unit"] == "slabs"
+    assert slabs[-1]["done"] == slabs[-1]["total"] > 0
     ims_rec = read_ims_provenance(tmp_path / "both.ims")
     zarr_rec = omezarr.read_provenance(zarr_out)
     assert ims_rec["steps"][-1]["step"] == "fuse"

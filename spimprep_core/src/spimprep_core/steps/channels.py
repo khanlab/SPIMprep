@@ -140,6 +140,8 @@ def score_channels(zarr_path, layout: TileLayout, cfg: dict, out_json=None) -> d
         initializer=_init,
         initargs=(src, thr, ds, max_shift_px, min_tissue_frac),
         label="channel scoring",
+        unit="samples",
+        stage="channel scoring",
         n_reports=4,
     )
     log.info("scored %d overlap samples in %.0fs", len(tasks), time.time() - t0)

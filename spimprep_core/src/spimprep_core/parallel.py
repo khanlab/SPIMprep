@@ -21,6 +21,8 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from multiprocessing.reduction import ForkingPickler
 from typing import Any, Callable, Iterable
 
+from . import events
+
 log = logging.getLogger("spimprep")
 
 _START_METHOD = "auto"
@@ -105,11 +107,22 @@ def run_tasks(
     label: str = "tasks",
     ordered: bool = True,
     n_reports: int = 20,
+    unit: str | None = None,
+    stage: str | None = None,
 ) -> list:
     """Run func(*task) (or func(task) for non-tuple tasks) over tasks in a process
     pool; returns results (in task order if ordered). With n_workers <= 1 runs
-    in-process (handy for debugging)."""
+    in-process (handy for debugging).
+
+    unit: also write progress events (spimprep_core.events) counting finished
+    tasks in this unit, for the current step and the given stage."""
     tasks = list(tasks)
+
+    def report(done):
+        if unit is not None:
+            events.progress(done, len(tasks), unit, stage=stage)
+
+    report(0)
     t0 = time.time()
     results: list = [None] * len(tasks)
     step = max(1, len(tasks) // max(1, n_reports))
@@ -122,6 +135,7 @@ def run_tasks(
             initializer(*initargs)
         for i, t in enumerate(tasks):
             results[i] = func(*call_args(t))
+            report(i + 1)
             if (i + 1) % step == 0:
                 log.info(
                     "%s: %d/%d (%.0fs)", label, i + 1, len(tasks), time.time() - t0
@@ -132,6 +146,7 @@ def run_tasks(
         futs = {ex.submit(func, *call_args(t)): i for i, t in enumerate(tasks)}
         for k, f in enumerate(as_completed(futs)):
             results[futs[f]] = f.result()
+            report(k + 1)
             if (k + 1) % step == 0 or k + 1 == len(tasks):
                 log.info(
                     "%s: %d/%d (%.0fs)", label, k + 1, len(tasks), time.time() - t0

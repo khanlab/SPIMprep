@@ -21,6 +21,7 @@ from pathlib import Path
 import numpy as np
 import zarr
 
+from .. import events
 from .. import parallel
 from ..config import n_workers
 from ..zarr_utils import create_array
@@ -189,7 +190,9 @@ def fit(work, cfg: dict) -> list:
     prefactor = int(fcfg.get("downsample", 4))
     device = fcfg.get("device", "auto") or "auto"
     jobs, metas = [], []
-    for c in range(arr.shape[1]):
+    n_chans = int(arr.shape[1])
+    events.progress(0, n_chans, "channels", stage="sample")
+    for c in range(n_chans):
         images = sample_channel(raw, c, cfg)
         out_dir = model_dir(work, c)
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -199,14 +202,21 @@ def fit(work, cfg: dict) -> list:
         jobs.append((str(sample_path), str(out_dir), device, opts))
         metas.append((images.shape, out_dir, sample_path))
         del images
+        events.progress(c + 1, n_chans, "channels", stage="sample")
 
     t0 = time.time()
+    results = []
+    events.progress(0, len(jobs), "channels", stage="fit")
     if device in ("auto", "cuda"):
         log.info("fitting BaSiC (%d channels) in a separate process", len(jobs))
         with parallel.pool(1, start_method="spawn") as ex:
-            results = list(ex.map(fit_basic, *zip(*jobs)))
+            for res in ex.map(fit_basic, *zip(*jobs)):
+                results.append(res)
+                events.progress(len(results), len(jobs), "channels", stage="fit")
     else:
-        results = [fit_basic(*j) for j in jobs]
+        for j in jobs:
+            results.append(fit_basic(*j))
+            events.progress(len(results), len(jobs), "channels", stage="fit")
 
     infos = []
     for c, (res, (shape, out_dir, sample_path)) in enumerate(zip(results, metas)):
@@ -320,6 +330,8 @@ def apply(work, cfg: dict) -> str | None:
         initializer=_init_apply,
         initargs=(src_path, dst_path, flats, darks, z_slab),
         label="flatfield apply",
+        unit="tile slabs",
+        stage="apply",
     )
     dt = time.time() - t0
     log.info("corrected %.2f GB in %.1fs", sum(nbytes) / 1e9, dt)

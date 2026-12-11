@@ -56,6 +56,7 @@ import h5py
 import numpy as np
 import zarr
 
+from .. import events
 from .. import parallel
 from ..config import available_cpus
 
@@ -532,6 +533,9 @@ def zarr_to_ims(
                         fillvalue=0,
                     )
 
+            # progress events: z slabs over all channels
+            n_slabs = -(-shape[0] // slab_z) if shape[0] else 0
+            events.progress(0, n_chan * n_slabs, "slabs")
             for c in range(n_chan):
                 t_c = time.time()
                 levels = [None] * len(shapes)
@@ -584,6 +588,9 @@ def zarr_to_ims(
                     log(
                         f"  channel {c}: z {z0 + nz_valid}/{shape[0]} "
                         f"({time.time() - t_c:.0f}s)"
+                    )
+                    events.progress(
+                        c * n_slabs + z0 // slab_z + 1, n_chan * n_slabs, "slabs"
                     )
                 if len(shapes) > 1:
                     levels[1].finish()

@@ -25,6 +25,9 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(skip)
 
 
+EVENTS_NAME = "events.ndjson"
+
+
 @pytest.fixture(autouse=True)
 def _log_level():
     logging.getLogger("spimprep").setLevel(logging.INFO)
@@ -68,11 +71,14 @@ def make_cfg():
 @pytest.fixture(scope="session")
 def run_dirs(synthetic, tmp_path_factory):
     """One full `run` (including QC) on the synthetic data, shared by tests
-    that only read its outputs."""
-    from spimprep_core import pipeline
+    that only read its outputs. Its progress events are in
+    <work>/../events.ndjson (EVENTS_NAME)."""
+    from spimprep_core import events, pipeline
 
     src, truth = synthetic
     root = tmp_path_factory.mktemp("run")
     work, out = root / "work", root / "out.ome.zarr"
-    pipeline.run_all(src, out, small_cfg(), work=work)
+    logging.getLogger("spimprep").setLevel(logging.INFO)  # before _log_level
+    with events.session(root / EVENTS_NAME):
+        pipeline.run_all(src, out, small_cfg(), work=work)
     return work, out, truth
