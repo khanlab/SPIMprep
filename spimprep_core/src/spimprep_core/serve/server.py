@@ -226,6 +226,32 @@ class Handler(BaseHTTPRequestHandler):
     def _dispatch(self, method: str) -> None:
         self._body_read = False
         try:
+            self._handle(method)
+        finally:
+            self._discard_body()
+
+    def _discard_body(self) -> None:
+        """Reads a body no endpoint read (e.g. `{}` sent to cancel), so the next
+        request on this keep-alive connection doesn't start with it."""
+        if self._body_read or self.close_connection:
+            return
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = -1
+        if n == 0:
+            return
+        if 0 < n <= MAX_BODY:
+            try:
+                self.rfile.read(n)
+                self._body_read = True
+                return
+            except OSError:
+                pass
+        self.close_connection = True
+
+    def _handle(self, method: str) -> None:
+        try:
             self._guard()
             url = urllib.parse.urlsplit(self.path)
             query = urllib.parse.parse_qs(url.query)

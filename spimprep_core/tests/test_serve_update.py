@@ -186,3 +186,43 @@ def test_update_status_real(monkeypatch):
     monkeypatch.setattr(update, "latest_version", lambda timeout=5.0: None)
     st = update.status()
     assert st["latest"] is None and not st["update_available"] and st["command"] is None
+
+
+def test_unread_body_keeps_connection_usable(fake_helper, blaze, tmp_path):
+    """A body an endpoint doesn't read (`{}` to cancel) must not prefix the next
+    request on the same keep-alive connection (seen as a failed CORS preflight)."""
+    import http.client
+
+    fake_helper.use(FAKE_SPIMPREP_SLEEP=30)
+    r, raw = post_run(fake_helper, body(blaze, tmp_path / "a.ome.zarr"))
+    rid = as_json(raw)["id"]
+    conn = http.client.HTTPConnection("127.0.0.1", fake_helper.port, timeout=10)
+    auth = {"Authorization": "Bearer test-token-123", "Origin": SITE}
+    conn.request(
+        "POST",
+        f"/api/runs/{rid}/cancel",
+        body=b"{}",
+        headers={**auth, "Content-Type": "application/json"},
+    )
+    r = conn.getresponse()
+    r.read()
+    assert r.status == 202
+    conn.request(
+        "OPTIONS",
+        "/api/runs",
+        headers={
+            "Origin": SITE,
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "authorization, content-type",
+        },
+    )
+    r = conn.getresponse()
+    r.read()
+    assert r.status == 204
+    assert r.getheader("Access-Control-Allow-Origin") == SITE
+    conn.request("GET", "/api/version", headers=auth)
+    r = conn.getresponse()
+    r.read()
+    assert r.status == 200
+    conn.close()
+    wait_state(fake_helper, rid, {"cancelled"})
