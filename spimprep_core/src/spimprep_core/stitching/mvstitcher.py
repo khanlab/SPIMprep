@@ -314,6 +314,7 @@ class MultiviewStitcherBackend(StitchBackend):
             dict(osp["shape"]),
             dict(osp["spacing"]),
         )
+        method = resolve_method(tiles, affines, osp, opts)
 
         state = {
             "executor": None,
@@ -332,7 +333,7 @@ class MultiviewStitcherBackend(StitchBackend):
         def start_pool(func):
             tp = time.time()
             wfunc = func
-            if tile_filter:
+            if tile_filter and method == "multiview-stitcher":
                 wfunc = _fusion_pool.TileFilteredFuseChunk(func, bboxes)
                 kw = func.keywords
                 grid = [kw["ns_shape"][d] for d in kw["nsdims"]] + [
@@ -392,7 +393,25 @@ class MultiviewStitcherBackend(StitchBackend):
             and _level1_factors(osp) is not None
         )
         try:
-            if grouped:
+            if method == "translation":
+                state["capture"] = True
+                _fuse_with_level1(
+                    sims,
+                    osp,
+                    output_chunksize,
+                    backend,
+                    str(out_path),
+                    ngff,
+                    state,
+                    start_pool,
+                    batch_options,
+                    zkw,
+                    make_func=lambda info: translation_fuser(
+                        tiles, affines, info, str(out_path), backend
+                    ),
+                    level1=grouped,
+                )
+            elif grouped:
                 state["capture"] = True
                 _fuse_with_level1(
                     sims,
@@ -431,6 +450,9 @@ class MultiviewStitcherBackend(StitchBackend):
                     "tile_filtered_blocks": int(sum(w["filtered_blocks"] for w in ws)),
                     "chunk_cache_hits": int(sum(w["hits"] for w in ws)),
                     "chunk_cache_misses": int(sum(w["misses"] for w in ws)),
+                    "translation_tile_blocks": int(
+                        sum(w.get("tile_blocks", 0) for w in ws)
+                    ),
                 }
         finally:
             if state["executor"] is not None:
@@ -439,6 +461,7 @@ class MultiviewStitcherBackend(StitchBackend):
         shape = [int(osp["shape"][d]) for d in ("z", "y", "x")]
         n_vox = int(len(tiles.channels) * np.prod(shape))
         stats = {
+            "method": method,
             "backend": backend,
             "n_workers": n_workers,
             "dispatch": dispatch,
@@ -463,6 +486,58 @@ class MultiviewStitcherBackend(StitchBackend):
         }
         log.info("fusion (%s, %d workers) took %.1fs", backend, n_workers, elapsed)
         return stats
+
+
+def resolve_method(tiles: TileSet, affines, osp, opts) -> str:
+    """fusion.method: "translation" (TranslationFuser) or "multiview-stitcher".
+    auto: translation when every affine is a translation (within
+    fusion.translation_tolerance_vox across a tile) and the output has the
+    tile spacing."""
+    from . import translation
+
+    method = str(opts.get("method", "auto"))
+    if method in ("mvs", "multiview-stitcher"):
+        return "multiview-stitcher"
+    if method not in ("auto", "translation"):
+        raise ValueError(
+            f"fusion.method must be auto, translation or multiview-stitcher, "
+            f"not {method!r}"
+        )
+    ok, why = translation.eligibility(
+        affines,
+        tiles.data.shape[-3:],
+        tiles.spacing,
+        [osp["spacing"][d] for d in ("z", "y", "x")],
+        float(opts.get("translation_tolerance_vox", 0.01)),
+    )
+    if not ok and method == "translation":
+        raise ValueError(f"fusion.method translation: {why}")
+    log.info(
+        "fusion method: %s (%s)", "translation" if ok else "multiview-stitcher", why
+    )
+    return "translation" if ok else "multiview-stitcher"
+
+
+def translation_fuser(tiles, affines, info, out_path, backend):
+    """TranslationFuser for the level-0 array prepared by multiview-stitcher's
+    prepare_block_fusion (same shape, chunks and block ids)."""
+    import os
+
+    from .translation import TranslationFuser
+
+    osp = info["output_stack_properties"]
+    kw = info["func"].keywords
+    dims = ("z", "y", "x")
+    return TranslationFuser(
+        tiles,
+        affines,
+        os.path.join(out_path, "0"),
+        [osp["origin"][d] for d in dims],
+        [osp["shape"][d] for d in dims],
+        [kw["output_chunksize"][d] for d in dims],
+        list(kw["nsdims"]),
+        backend=backend,
+    )
 
 
 def output_zarr_kwargs(ngff: str, compressor=None) -> dict:
@@ -506,11 +581,18 @@ def _fuse_with_level1(
     start_pool,
     batch_options,
     zkw,
+    make_func=None,
+    level1=True,
 ):
     """Level 0 like multiview-stitcher's fuse(output_zarr_url=...), but each
     task fuses the 2x2x2 level-0 blocks of one level-1 chunk and writes that
     chunk (_fusion_pool.run_group); the rest of the pyramid and the metadata
-    are then written by multiview-stitcher, which keeps the existing levels."""
+    are then written by multiview-stitcher, which keeps the existing levels.
+
+    make_func(info) -> block function replacing multiview-stitcher's (info:
+    prepare_block_fusion's result), e.g. the translation-only fuser.
+    level1=False: level 0 only (one task per block); multiview-stitcher builds
+    every other level."""
     import itertools
     import os
     import shutil
@@ -552,49 +634,58 @@ def _fuse_with_level1(
     )
     func, nblocks = info["func"], [int(n) for n in info["nblocks"]]
     osp = info["output_stack_properties"]
+    if make_func is not None:
+        func = make_func(info)
     start_pool(func)
+    if not level1:
+        block_ids = list(np.ndindex(*nblocks))
+        tb = time.time()
+        list(state["executor"].map(_fusion_pool.run, block_ids, chunksize=4))
+        state["batches"].append((len(block_ids), time.time() - tb, 0))
+        log.info("level 0: %d blocks in %.1fs", len(block_ids), time.time() - tb)
 
-    l0 = zarr.open_array(store0, mode="r")
-    shape0 = tuple(l0.shape)
-    # multiview-stitcher's pyramid levels use the level-0 dask chunks, i.e.
-    # the zarr chunks clipped to the array shape
-    chunks0 = tuple(min(c, n) for c, n in zip(l0.chunks, shape0))
-    n_ns = len(shape0) - 3
-    factors = _level1_factors(osp)
-    shape1 = shape0[:n_ns] + tuple(s // f for s, f in zip(shape0[n_ns:], factors))
-    store1 = os.path.join(out_path, "1")
-    zarr.open(
-        store1,
-        shape=shape1,
-        chunks=chunks0,
-        dtype=l0.dtype,
-        config={"write_empty_chunks": True},
-        fill_value=0,
-        mode="w",
-        **dict(zkw),
-    )
-    tasks = []
-    for ns in np.ndindex(*nblocks[:n_ns]):
-        # groups cover every level-0 block (a last block of 1 voxel only
-        # contributes to level 0)
-        for k in np.ndindex(*[-(-n // f) for n, f in zip(nblocks[n_ns:], factors)]):
-            members = [
-                ns + tuple(f * ki + di for ki, di, f in zip(k, d, factors))
-                for d in itertools.product(*[range(f) for f in factors])
-                if all(
-                    f * ki + di < n
-                    for ki, di, f, n in zip(k, d, factors, nblocks[n_ns:])
+    if level1:
+        l0 = zarr.open_array(store0, mode="r")
+        shape0 = tuple(l0.shape)
+        # multiview-stitcher's pyramid levels use the level-0 dask chunks, i.e.
+        # the zarr chunks clipped to the array shape
+        chunks0 = tuple(min(c, n) for c, n in zip(l0.chunks, shape0))
+        n_ns = len(shape0) - 3
+        factors = _level1_factors(osp)
+        shape1 = shape0[:n_ns] + tuple(s // f for s, f in zip(shape0[n_ns:], factors))
+        store1 = os.path.join(out_path, "1")
+        zarr.open(
+            store1,
+            shape=shape1,
+            chunks=chunks0,
+            dtype=l0.dtype,
+            config={"write_empty_chunks": True},
+            fill_value=0,
+            mode="w",
+            **dict(zkw),
+        )
+        tasks = []
+        for ns in np.ndindex(*nblocks[:n_ns]):
+            # groups cover every level-0 block (a last block of 1 voxel only
+            # contributes to level 0)
+            for k in np.ndindex(*[-(-n // f) for n, f in zip(nblocks[n_ns:], factors)]):
+                members = [
+                    ns + tuple(f * ki + di for ki, di, f in zip(k, d, factors))
+                    for d in itertools.product(*[range(f) for f in factors])
+                    if all(
+                        f * ki + di < n
+                        for ki, di, f, n in zip(k, d, factors, nblocks[n_ns:])
+                    )
+                ]
+                region1 = tuple(slice(i, i + 1) for i in ns) + tuple(
+                    slice(min(ki * c, s1), min((ki + 1) * c, s1))
+                    for ki, c, s1 in zip(k, chunks0[n_ns:], shape1[n_ns:])
                 )
-            ]
-            region1 = tuple(slice(i, i + 1) for i in ns) + tuple(
-                slice(min(ki * c, s1), min((ki + 1) * c, s1))
-                for ki, c, s1 in zip(k, chunks0[n_ns:], shape1[n_ns:])
-            )
-            tasks.append((members, store1, region1, shape0, factors))
-    tb = time.time()
-    n_done = sum(state["executor"].map(_fusion_pool.run_group, tasks))
-    state["batches"].append((n_done, time.time() - tb, 0))
-    log.info("level 0 and 1: %d blocks in %.1fs", n_done, time.time() - tb)
+                tasks.append((members, store1, region1, shape0, factors))
+        tb = time.time()
+        n_done = sum(state["executor"].map(_fusion_pool.run_group, tasks))
+        state["batches"].append((n_done, time.time() - tb, 0))
+        log.info("level 0 and 1: %d blocks in %.1fs", n_done, time.time() - tb)
 
     fused = si_utils.get_sim_from_array(
         array=da.from_zarr(store0),
