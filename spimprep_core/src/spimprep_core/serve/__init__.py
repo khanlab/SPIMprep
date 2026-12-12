@@ -2,7 +2,7 @@
 
 See ``spimprep_core/docs/helper-api.md`` for the API and its security model. This
 covers the server, its security checks, the config file, folder browsing, file
-reads, acquisition checks (#101) and runs (#102).
+reads, acquisition checks (#101), runs (#102) and updates (#103).
 """
 
 from __future__ import annotations
@@ -95,7 +95,7 @@ def serve_until_stopped(srv) -> int:
         target=srv.serve_forever, kwargs={"poll_interval": 0.5}, daemon=True
     )
     thread.start()
-    terminated = threading.Event()
+    terminated = srv.quit  # SIGTERM, or the helper updated itself
 
     def on_term(signum, frame):
         terminated.set()
@@ -121,7 +121,8 @@ def serve_until_stopped(srv) -> int:
             sys.stdout.write(f"spimprep serve: stopping {n} run(s)...\n")
             sys.stdout.flush()
         srv.runs.shutdown()
-        sys.stdout.write("spimprep serve: stopped\n")
+        msg = srv.selfupdate.exit_message
+        sys.stdout.write((msg or "spimprep serve: stopped") + "\n")
     finally:
         srv.stopping.set()
         srv.shutdown()

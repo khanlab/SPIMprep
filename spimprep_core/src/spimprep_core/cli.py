@@ -310,9 +310,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser(
         "serve",
-        help="local helper for the SPIM QC site (browse, read and check folders)",
+        help="local helper for the SPIM QC site (folders, checks, runs, updates)",
         description="Start a helper on 127.0.0.1 that the SPIM QC site can use to "
-        "browse folders, read files and check acquisitions on this computer. "
+        "browse folders, read files, check acquisitions, run spimprep and update "
+        "it on this computer. "
         "Prints a link with a new token; every request needs that token. "
         "Settings: serve.yaml (system-wide, then per user), --config, then flags; "
         "see --print-config.",

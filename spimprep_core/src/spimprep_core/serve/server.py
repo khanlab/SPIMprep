@@ -30,6 +30,7 @@ from .. import __version__
 from . import check as check_mod
 from . import paths as paths_mod
 from . import runs as runs_mod
+from . import selfupdate
 from . import sysinfo
 from .config import PORT_TRIES, state_dir
 
@@ -82,6 +83,16 @@ class HelperServer(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", port), Handler)
         self.runs = runs_mod.RunManager(state_dir(), cfg.get("max_runs", 1))
         self.stopping = threading.Event()  # ends events streams on shutdown
+        self.quit = threading.Event()  # set: serve_until_stopped returns
+        self.updating = False
+        self.submit_lock = threading.Lock()
+        self.selfupdate = selfupdate.SelfUpdate(state_dir(), self.quit)
+
+    def claim_update(self, flag: bool) -> int:
+        """Mark the helper as updating (or not); returns the active runs."""
+        with self.submit_lock:
+            self.updating = flag
+            return len(self.runs.active())
 
     def server_bind(self):
         if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
@@ -215,6 +226,32 @@ class Handler(BaseHTTPRequestHandler):
     def _dispatch(self, method: str) -> None:
         self._body_read = False
         try:
+            self._handle(method)
+        finally:
+            self._discard_body()
+
+    def _discard_body(self) -> None:
+        """Reads a body no endpoint read (e.g. `{}` sent to cancel), so the next
+        request on this keep-alive connection doesn't start with it."""
+        if self._body_read or self.close_connection:
+            return
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = -1
+        if n == 0:
+            return
+        if 0 < n <= MAX_BODY:
+            try:
+                self.rfile.read(n)
+                self._body_read = True
+                return
+            except OSError:
+                pass
+        self.close_connection = True
+
+    def _handle(self, method: str) -> None:
+        try:
             self._guard()
             url = urllib.parse.urlsplit(self.path)
             query = urllib.parse.parse_qs(url.query)
@@ -290,6 +327,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/fs": (("GET",), self._fs),
             "/api/check": (("POST",), self._check),
             "/api/runs": (("GET", "POST"), self._runs),
+            "/api/update": (("GET", "POST"), self._update),
         }
         m = _RUN_RE.match(path)
         if m:
@@ -425,9 +463,28 @@ class Handler(BaseHTTPRequestHandler):
             )
 
         prepared = runs_mod.prepare(req, self.server.roots, check)
-        run = mgr.submit(prepared)
+        with self.server.submit_lock:
+            if self.server.updating:
+                raise HttpError(
+                    409, "updating", "spimprep is being updated; start the run after"
+                )
+            run = mgr.submit(prepared)
         self.server.recent.add(prepared["input"])
         self._send_json(run, 201)
+
+    def _update(self, query) -> None:
+        su = self.server.selfupdate
+        if self.command == "GET":
+            return self._send_json(su.view())
+        self._body()
+        try:
+            result = su.start(self.server.claim_update)
+        except selfupdate.UpdateError as e:
+            body = {"error": str(e), "code": e.code, **e.extra}
+            if e.status == 409:
+                log.info("update refused: %s", e)
+            return self._send_json(body, e.status)
+        self._send_json(result, 202)
 
     def _events(self, rid: str, query) -> None:
         mgr = self.server.runs
