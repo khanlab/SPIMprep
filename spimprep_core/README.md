@@ -234,6 +234,39 @@ stage, plus the last one (`done == total`). Pool workers write nothing:
 progress is counted in the main process. Separate step commands can share one
 file.
 
+### Local helper for the SPIM QC site
+
+`spimprep serve` starts a small HTTP server on this computer (127.0.0.1 only)
+that the SPIM QC site can use to browse folders, read files and check an
+acquisition with spimprep's own reader. It prints a link that opens the site
+connected to it:
+
+```
+$ spimprep serve
+spimprep serve: listening on http://127.0.0.1:8765 (only this computer)
+...
+  https://www.khanlab.ca/mind-spim-qc/stitch.html#helper=127.0.0.1:8765&token=...
+```
+
+- Every request needs that start's token (it is after `#` in the link, so it
+  never reaches the web server). Only the listed sites may call the helper
+  (`--allow-origin URL` adds one), and the Host header must be loopback.
+- Files are read-only. Access is unrestricted (all files you can read) unless
+  `--root DIR` (repeatable) restricts it.
+- The browser asks once for permission to reach apps on this device ("local
+  network access"); allow it.
+- Settings: `serve.yaml` with `port`, `allow_origins`, `roots`, `max_runs`,
+  `open_browser`, `site_url`. It is read system-wide (`/etc/spimprep/`,
+  `/Library/Application Support/spimprep/`, `%PROGRAMDATA%\spimprep\`), then
+  per user (`~/.config/spimprep/`, `~/Library/Application Support/spimprep/`,
+  `%APPDATA%\spimprep\`), then `--config FILE`, then flags.
+  `spimprep serve --print-config` shows the result.
+- On a remote workstation: run it there and forward the port
+  (`ssh -L 8765:127.0.0.1:8765 workstation`).
+
+The API is in [docs/helper-api.md](docs/helper-api.md). Starting and following
+runs from the site comes next.
+
 ### Work directory
 
 | file | contents |

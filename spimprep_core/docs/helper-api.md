@@ -1,7 +1,10 @@
 # `spimprep serve`: local helper API (draft, version 1)
 
-Status: **agreed design, version 1**; nothing implemented yet. The browser findings
-come from the spike in [`spike/`](../spike/README.md).
+Status: **agreed design, version 1**. Implemented so far (#101): the server,
+security checks, config file, `/api/version`, `/api/fs`, `/files` and
+`/api/check` (`spimprep_core/serve/`). Runs (#102) and updates (#103) are not
+implemented yet. The browser findings come from the spike in
+[`spike/`](../spike/README.md).
 
 ## Purpose
 
@@ -24,7 +27,8 @@ web pages, only this API.
 
 ```
 spimprep serve [--port 8765] [--allow-origin URL ...] [--root DIR ...]
-               [--max-runs 1] [--open]
+               [--max-runs 1] [--site-url URL] [--config FILE] [--open]
+               [--print-config]
 ```
 
 - Listens on **127.0.0.1 only**. Port 8765 by default; if it is taken, the
@@ -60,7 +64,11 @@ allow_origins: [https://www.khanlab.ca]   # added to the built-in list
 roots: null          # null = unrestricted; or a list of folders
 max_runs: 1
 open_browser: false
+site_url: https://www.khanlab.ca/mind-spim-qc/stitch.html   # page the link opens
 ```
+
+`allow_origins` from every file and flag are added to the built-in list; the
+other keys are replaced by later sources. Unknown keys are an error.
 
 Read in this order, later ones winning:
 
@@ -86,9 +94,9 @@ The helper can read the user's files and run spimprep, so every request is
 checked:
 
 1. **Loopback only**: bound to 127.0.0.1, never 0.0.0.0.
-2. **Host header** must be `127.0.0.1`, `localhost` or `[::1]` (with the
-   port). This blocks DNS rebinding, where a hostile site points its own name
-   at 127.0.0.1.
+2. **Host header** must be `127.0.0.1`, `localhost` or `[::1]`, with any
+   port (so a forwarded port works). This blocks DNS rebinding, where a hostile
+   site points its own name at 127.0.0.1.
 3. **Origin allowlist**: `Origin`, when present, must be on the list
    (default: `https://www.khanlab.ca`, `http://localhost:5173`,
    `http://localhost:4173`; more with `--allow-origin`). Checked on the
@@ -153,7 +161,9 @@ abilities are listed in `features` so the site can hide what isn't there.
 
 `latest_version` comes from the cached update check (may be `null`). `gpus`
 comes from `nvidia-smi` (no CUDA in the helper). `roots` is `null` when not
-restricted.
+restricted. `features` lists what this helper offers: `check` and `files`
+always, `imaris` when h5py is installed, `gpu` when there is an NVIDIA GPU and
+CuPy; `runs` and `update` once they are implemented.
 
 ### `GET /api/fs/roots`
 
@@ -172,6 +182,7 @@ folders.
 {
   "path": "D:\\data",
   "parent": "D:\\",
+  "blaze": false,
   "free_bytes": 3100000000000,
   "entries": [
     {"name": "brain1", "kind": "dir", "mtime": "…", "blaze": true},
@@ -180,15 +191,19 @@ folders.
 }
 ```
 
-`blaze` is `true` for folders that contain Blaze tile files (checked by name,
-cheap), so the browser can mark acquisitions.
+`blaze` is `true` for folders that contain Blaze tile files (checked by name
+on the first 500 entries, cheap), so the browser can mark acquisitions; the
+top-level `blaze` is the same for the listed folder itself. Folders come
+first. `parent` is `null` at the top of a drive or of a `--root` folder.
 
 ### `POST /api/check`
 
 Runs spimprep's own reader on a folder (the same code as `spimprep import`):
 the definitive answer to "will spimprep accept this?".
 
-Request: `{"input": "D:\\data\\brain1"}`
+Request: `{"input": "D:\\data\\brain1"}`, optionally with `output`, `work`,
+`formats` and `channels` as for runs (for the disk estimate, an existing
+output and the number of channel names).
 
 ```json
 {
@@ -200,16 +215,26 @@ Request: `{"input": "D:\\data\\brain1"}`
     "bytes": 1112000000000
   },
   "problems": [{"level": "error", "text": "3 tile files missing, e.g. …"}],
-  "disk": {"work_bytes": 1.02e12, "output_bytes": 3.2e11, "free_bytes": 3.1e12}
+  "disk": {"work_bytes": 1.02e12, "output_bytes": 3.2e11, "formats": ["ome_zarr"],
+           "free_bytes": 3.1e12, "work_free_bytes": 3.1e12}
 }
 ```
+
+`acquisition` also has `n_tiles`, `channel_ids` and `pixel_type`. A folder
+spimprep can't read gives `200` with `ok: false` and the reader's error in
+`problems`. The disk estimate is rough: uncompressed sizes scaled by the
+compression measured on a whole brain (`spimprep_core/serve/check.py`);
+`free_bytes` is where the output goes (next to the input without `output`). Too
+little space is a `warning`, an existing output an `error`.
 
 The browser keeps doing its own pixel-level checks (montage, side views)
 through `/files`.
 
 ### `GET /files/{path}` (and `HEAD`)
 
-Read-only file access with `Range: bytes=a-b` → `206` with `Content-Range`.
+Read-only file access with `Range: bytes=a-b` (also `a-` and `-n`) → `206`
+with `Content-Range`; a range past the end → `416`; several ranges → the whole
+file (`200`).
 Exposes `Content-Range` and `Content-Length` to the page. Used by the site's
 TIFF reader (raw tiles) and zarr reader (outputs) instead of dropped files. In
 the spike, 20 reads of a 1.1 MB plane ran at about 100 MB/s from a local disk.
