@@ -38,7 +38,7 @@ from pathlib import Path
 from . import config as config_mod
 from . import events
 from . import parallel
-from . import provenance
+from . import provenance, readstats
 from .config import n_workers
 from .io import imaris
 from .io import omezarr
@@ -77,7 +77,8 @@ def timed_step(work, name: str):
     replaces its entry."""
     t0 = time.time()
     start = time.strftime("%Y-%m-%dT%H:%M:%S")
-    yield
+    with readstats.step(name):
+        yield
     path = Path(work) / TIMINGS_JSON
     path.parent.mkdir(parents=True, exist_ok=True)
     try:

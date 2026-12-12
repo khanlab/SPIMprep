@@ -25,10 +25,13 @@ from __future__ import annotations
 import os
 import re
 import threading
+import time
 from collections import OrderedDict
 
 import numpy as np
 import tifffile
+
+from .. import readstats
 
 _PREADV = hasattr(os, "preadv")
 
@@ -50,7 +53,10 @@ def _handles() -> OrderedDict:
 
 def _open(path: str):
     """A handle of path: an fd (os.preadv platforms) or an unbuffered file."""
-    return os.open(path, os.O_RDONLY) if _PREADV else open(path, "rb", buffering=0)
+    t0 = time.perf_counter()
+    fh = os.open(path, os.O_RDONLY) if _PREADV else open(path, "rb", buffering=0)
+    readstats.add("tiff_open", 0, time.perf_counter() - t0)
+    return fh
 
 
 def _close(fh) -> None:
@@ -82,6 +88,7 @@ def _read_exact(path: str, offset: int, mv: memoryview) -> None:
     """Fill mv with bytes of path from offset: os.preadv where available (Linux,
     macOS; no seek), else seek + readinto (Windows). Handles are kept open per
     thread (KEEP_OPEN most recent files), so no locking is needed."""
+    t0 = time.perf_counter()
     if KEEP_OPEN <= 0:
         fh = _open(path)
         try:
@@ -105,6 +112,7 @@ def _read_exact(path: str, offset: int, mv: memoryview) -> None:
             _close(fh)
             fh = handles[path] = _open(path)
             _fill(fh, offset, mv, path)
+    readstats.add("tiff_read", len(mv), time.perf_counter() - t0)
 
 
 def close_handles() -> None:
