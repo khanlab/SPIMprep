@@ -17,6 +17,7 @@ import:
   # does not wrap
   intensity_rescaling: 0.5
   z_slab: 32 # z-planes per read
+  open_threads: 32 # source stacks opened (headers read) in parallel
   # raw.zarr layout: shards (one file each; zyx, capped at the tile size) of
   # chunk_z-plane chunks. Single planes (flatfield fit) and 3D blocks
   # (registration, fusion) both read little more than they need.

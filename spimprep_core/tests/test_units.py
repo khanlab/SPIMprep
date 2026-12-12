@@ -82,11 +82,18 @@ def test_blaze_tif_fast_and_portable_read(tmp_path, monkeypatch):
     write_stack(p, data, '<OME><Image><Pixels SizeZ="12"/></Image></OME>')
     r = blaze_tif.BlazeTiff(str(p))
     assert r.fast and r.shape == data.shape
-    np.testing.assert_array_equal(r.read(2, 9), data[2:9])
-    # Windows has no os.preadv: seek + readinto path
-    monkeypatch.delattr(os, "preadv", raising=False)
-    np.testing.assert_array_equal(r.read(5, 12), data[5:12])
-    np.testing.assert_array_equal(r[3], data[3])
+    for keep in (16, 0):  # handles kept open per thread, or reopened per read
+        monkeypatch.setattr(blaze_tif, "KEEP_OPEN", keep)
+        np.testing.assert_array_equal(r.read(2, 9), data[2:9])
+        np.testing.assert_array_equal(r.read(0, 3), data[0:3])
+        # Windows has no os.preadv: seek + readinto path
+        blaze_tif.close_handles()
+        monkeypatch.setattr(blaze_tif, "_PREADV", False)
+        np.testing.assert_array_equal(r.read(5, 12), data[5:12])
+        np.testing.assert_array_equal(r.read(1, 4), data[1:4])
+        np.testing.assert_array_equal(r[3], data[3])
+        blaze_tif.close_handles()
+        monkeypatch.setattr(blaze_tif, "_PREADV", hasattr(os, "preadv"))
 
 
 def test_solve_gains_recovers_known_gains():

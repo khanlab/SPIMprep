@@ -9,7 +9,8 @@ from pathlib import Path
 
 import numpy as np
 
-from .. import events
+from .. import events, parallel
+from ..config import n_workers
 from ..layout import TileLayout
 from ..stitching import TileSet, get_backend
 from . import channels as channel_scoring
@@ -30,13 +31,55 @@ def background_threshold(tile_means) -> float | None:
     return float(edges[valleys[0]]) if valleys.size else None
 
 
-def tiles_with_sample(darr, channel: int, details: dict | None = None) -> list:
-    n_z = darr.shape[2]
-    z_step = max(1, n_z // 64)
-    import dask
+_W: dict = {}
 
-    with dask.config.set(scheduler="threads"):
-        means = darr[:, channel, ::z_step].mean(axis=(1, 2, 3)).compute()
+
+def _init_sample(src):
+    _W.update(src=src, arr=None)
+
+
+def _plane_sum(t: int, c: int, za: int, zb: int, z_step: int) -> tuple:
+    """Sum and voxel count of planes za, za + z_step, ... < zb of tile t,
+    channel c (flatfield applied)."""
+    if _W["arr"] is None:
+        _W["arr"] = _W["src"].open()
+    x = _W["arr"][t, c, za:zb:z_step]
+    return float(x.sum(dtype=np.float64)), int(x.size)
+
+
+def sampled_tile_means(src, channel: int, n_workers: int = 1) -> np.ndarray:
+    """Mean of every (n_z // 64)-th plane of each tile (from plane 0), channel
+    `channel`, flatfield applied. Reads only those planes (the zarr chunks that
+    hold them), one task per tile and shard of planes."""
+    arr = src.open()
+    n_t, _, n_z = arr.shape[:3]
+    z_step = max(1, n_z // 64)
+    zs = int(arr.chunks[2])  # read chunks (shards) along z
+    tasks = []
+    for t in range(n_t):
+        for z0 in range(0, n_z, zs):
+            za = -(-z0 // z_step) * z_step  # first sampled plane in [z0, z0 + zs)
+            if za < min(z0 + zs, n_z):
+                tasks.append((t, channel, za, min(z0 + zs, n_z), z_step))
+    results = parallel.run_tasks(
+        _plane_sum,
+        tasks,
+        n_workers,
+        initializer=_init_sample,
+        initargs=(src,),
+        label="background check",
+        n_reports=4,
+    )
+    acc = np.zeros((n_t, 2))
+    for (t, *_), (s, n) in zip(tasks, results):
+        acc[t] += (s, n)
+    return acc[:, 0] / np.maximum(acc[:, 1], 1)
+
+
+def tiles_with_sample(means, details: dict | None = None) -> list:
+    """Tiles whose mean is above the background threshold (all tiles if the
+    histogram of means has no valley)."""
+    means = np.asarray(means, dtype=np.float64)
     thr = background_threshold(means)
     log.info("tile means %s, background threshold %s", np.round(means, 1).tolist(), thr)
     if details is not None:
@@ -91,7 +134,8 @@ def register(work, cfg: dict) -> dict:
     min_tiles = int(rcfg.get("exclude_background_min_tiles", 8))
     background = {}
     if rcfg.get("exclude_background_tiles", True) and tiles.n_tiles >= min_tiles:
-        include = tiles_with_sample(tiles.data, reg_channel, background)
+        means = sampled_tile_means(src, reg_channel, n_workers(cfg))
+        include = tiles_with_sample(means, background)
     else:
         include = [True] * tiles.n_tiles
     log.info(

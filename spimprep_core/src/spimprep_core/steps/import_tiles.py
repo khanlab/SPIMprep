@@ -103,6 +103,20 @@ def raw_chunking(icfg: dict, shape_zyx) -> tuple[tuple, tuple]:
     return shard, (cz, shard[1], shard[2])
 
 
+def open_stacks(paths: dict, n_threads: int = 32) -> dict:
+    """{key: BlazeTiff} of {key: path}, opened in a thread pool: opening reads
+    a few small header blocks per file, so it is bound by the storage's latency
+    (~0.1 s per file over NFS: a minute for a whole brain, one at a time)."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    keys = list(paths)
+    if n_threads <= 1 or len(keys) <= 1:
+        return {k: BlazeTiff(paths[k]) for k in keys}
+    with ThreadPoolExecutor(min(n_threads, len(keys))) as ex:
+        stacks = list(ex.map(lambda k: BlazeTiff(paths[k]), keys))
+    return dict(zip(keys, stacks))
+
+
 def import_tiles(src_dir, work, cfg: dict) -> TileLayout:
     """Read the tile layout, then import all tiles into WORK/raw.zarr."""
     icfg = cfg["import"]
@@ -126,11 +140,14 @@ def import_tiles(src_dir, work, cfg: dict) -> TileLayout:
     )
     src = Path(layout.source_dir)
     t0 = time.time()
-    readers = {
-        (t.index, ic): BlazeTiff(str(src / f))
-        for t in layout.tiles
-        for ic, f in enumerate(t.files)
-    }
+    readers = open_stacks(
+        {
+            (t.index, ic): str(src / f)
+            for t in layout.tiles
+            for ic, f in enumerate(t.files)
+        },
+        int(icfg.get("open_threads") or 32),
+    )
     n_fast = sum(r.fast for r in readers.values())
     log.info(
         "opened %d files in %.1fs (fast path %d)",
