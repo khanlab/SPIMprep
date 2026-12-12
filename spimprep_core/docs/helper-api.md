@@ -1,9 +1,9 @@
 # `spimprep serve`: local helper API (draft, version 1)
 
-Status: **agreed design, version 1**. Implemented so far (#101): the server,
+Status: **agreed design, version 1**. Implemented so far: the server,
 security checks, config file, `/api/version`, `/api/fs`, `/files` and
-`/api/check` (`spimprep_core/serve/`). Runs (#102) and updates (#103) are not
-implemented yet. The browser findings come from the spike in
+`/api/check` (#101), and runs (#102), in `spimprep_core/serve/`. Updates
+(#103) are not implemented yet. The browser findings come from the spike in
 [`spike/`](../spike/README.md).
 
 ## Purpose
@@ -163,7 +163,7 @@ abilities are listed in `features` so the site can hide what isn't there.
 comes from `nvidia-smi` (no CUDA in the helper). `roots` is `null` when not
 restricted. `features` lists what this helper offers: `check` and `files`
 always, `imaris` when h5py is installed, `gpu` when there is an NVIDIA GPU and
-CuPy; `runs` and `update` once they are implemented.
+CuPy; `runs`; `update` once it is implemented.
 
 ### `GET /api/fs/roots`
 
@@ -266,7 +266,17 @@ Returns `201`:
  "work": "D:\\data\\brain1_work", "command": ["spimprep", "run", "…"]}
 ```
 
-`422` if the input fails the check, the output exists, or a key is unknown.
+`422` if the input fails the check (the error then has the check's
+`problems`), the output exists, the output has no known suffix and `formats`
+is `null`, or a field or `set` key is unknown. `409` if a queued or running
+run writes to the same output or work folder. Warnings from the check become
+`note` events of the run.
+
+`command` is what to type to run the same thing by hand. The helper runs it as
+`<its own Python> -m spimprep_core.cli run …` (the same install), with
+`--events` pointing into the run's folder, stdout and stderr in its
+`output.log`, in a process group of its own (so Ctrl+C in the helper's
+terminal doesn't reach it).
 
 ### `GET /api/runs`, `GET /api/runs/{id}`
 
@@ -276,14 +286,28 @@ Returns `201`:
   "state": "running",
   "input": "…", "output": "…", "work": "…",
   "created": "…", "started": "…", "finished": null,
-  "step": "fuse", "fraction": 0.41,
+  "step": "fuse", "fraction": 0.41, "step_fraction": 0.12,
   "steps": {"import": {"seconds": 1920}, "flatfield": {"seconds": 534}},
   "qc": null,
   "error": null,
+  "exit_code": null,
+  "outputs": {"ome_zarr": "…"}, "formats": null, "channels": ["…"],
+  "notes": [{"t": "…", "message": "queued again after …"}],
+  "last_seq": 412,
+  "command": ["spimprep", "run", "…"],
   "spimprep_version": "0.2.0"
 }
 ```
 
+`GET /api/runs` gives `{"runs": [...]}`, newest first. Queued runs also have
+`position` (0 = next). `step` is the innermost step that has started and not
+ended. `step_fraction` is `done/total` of its latest progress event (for steps
+with stages, of the current stage). `fraction` is a rough share of the whole
+run: finished steps plus the current one, weighted by a whole-brain run's step
+times (import 41%, flatfield 12%, register 17%, fuse 27%, qc 3%). `qc` is the
+run's `qc` event (`status`, `n_flags`, `flags`, `report`). `error` is the
+failed step's error, or the exit code and the last lines of the output when
+the process died without one.
 States: `queued` → `running` → `done` | `failed` | `cancelled`, and
 `interrupted` for a run whose helper stopped while it ran (found again from
 its work folder on the next start; resuming is a later feature).
@@ -308,12 +332,18 @@ until it finishes. On reconnect the site passes the last `seq` it saw.
 In the spike the first event reached the page 40 ms after the request, so
 events arrive as they are written, not when the stream ends.
 
+`state` and `note` events come from the helper; the rest from `spimprep run
+--events`, whose own last event is `state` `done` or `failed`. The helper adds
+a `state` event only when that's not already the last one (`cancelled`,
+`interrupted`, or `failed` for a process that died without saying why).
+
 ### `POST /api/runs/{id}/cancel`
 
 `202` and the run goes to `cancelled` once the process has stopped (POSIX:
 SIGTERM to its process group, then SIGKILL after 30 s; Windows:
-CTRL_BREAK_EVENT, then terminate). `409` if it already finished. A queued run
-is just removed from the queue.
+CTRL_BREAK_EVENT to its process group, then `taskkill /T /F`, which also ends
+pool workers). `409` if it already finished. A queued run is just removed
+from the queue (state `cancelled`).
 
 ### `GET /api/runs/{id}/qc`, `GET /api/runs/{id}/report`
 
@@ -335,13 +365,15 @@ it has to exit for the update to replace its files). The site then shows
   above (step start/end, per-tile import, per-block fusion, QC result). The
   helper tails that file and gives every line a `seq`. This is also useful
   without the helper (scripts, the drop-folder automation in #84).
-- **Run records**: the helper keeps one JSON file per run in the user's state
-  folder (`$XDG_STATE_HOME/spimprep/runs/`, default
+- **Run records**: the helper keeps one folder per run in the user's state
+  folder (`$XDG_STATE_HOME/spimprep/runs/<id>/`, default
   `~/.local/state/spimprep/runs/`; `~/Library/Application Support/spimprep/runs/`;
-  `%LOCALAPPDATA%\spimprep\runs\`): request, command, pid, work folder,
-  events. On start:
+  `%LOCALAPPDATA%\spimprep\runs\`): `run.json` (request, command, pid and
+  the process's start time, work folder, state), `events.ndjson` and
+  `output.log`. On start:
   - runs that were `running` but whose process is gone become `interrupted`
-    (not restarted automatically);
+    (not restarted automatically), unless their events say they finished;
+    a run whose process still runs (the helper crashed) is followed again;
   - runs still `queued` are **queued again**, in their old order, with a note
     event (`{"type": "note", "message": "queued again after the helper
     restarted at …"}`) that the runs panel shows.

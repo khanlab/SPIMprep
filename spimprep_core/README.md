@@ -237,8 +237,9 @@ file.
 ### Local helper for the SPIM QC site
 
 `spimprep serve` starts a small HTTP server on this computer (127.0.0.1 only)
-that the SPIM QC site can use to browse folders, read files and check an
-acquisition with spimprep's own reader. It prints a link that opens the site
+that the SPIM QC site can use to browse folders, read files, check an
+acquisition with spimprep's own reader, and start, follow and cancel
+`spimprep run`s. It prints a link that opens the site
 connected to it:
 
 ```
@@ -264,8 +265,15 @@ spimprep serve: listening on http://127.0.0.1:8765 (only this computer)
 - On a remote workstation: run it there and forward the port
   (`ssh -L 8765:127.0.0.1:8765 workstation`).
 
-The API is in [docs/helper-api.md](docs/helper-api.md). Starting and following
-runs from the site comes next.
+- Runs: `max_runs` (default 1) at a time, the rest queued. Each is a
+  `spimprep run ... --events FILE` subprocess (no shell) of the same Python as
+  the helper. Records, events and output logs are kept per run in
+  `~/.local/state/spimprep/runs/<id>/` (`~/Library/Application Support/spimprep/runs/`,
+  `%LOCALAPPDATA%\spimprep\runs\`). Runs go on when the browser tab
+  closes. Ctrl+C asks before stopping active runs (they become `interrupted`);
+  queued runs are queued again when the helper starts next time.
+
+The API is in [docs/helper-api.md](docs/helper-api.md).
 
 ### Work directory
 

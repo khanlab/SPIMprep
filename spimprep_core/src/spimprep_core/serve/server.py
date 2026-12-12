@@ -29,6 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from .. import __version__
 from . import check as check_mod
 from . import paths as paths_mod
+from . import runs as runs_mod
 from . import sysinfo
 from .config import PORT_TRIES, state_dir
 
@@ -39,6 +40,7 @@ MAX_BODY = 1 << 20
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 CHUNK = 1 << 20
 _RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
+_RUN_RE = re.compile(r"^/api/runs/([A-Za-z0-9-]+)(?:/(cancel|events|qc|report))?$")
 
 
 class HttpError(Exception):
@@ -78,6 +80,8 @@ class HelperServer(ThreadingHTTPServer):
         self._gpus_lock = threading.Lock()
         self._update_thread = None
         super().__init__(("127.0.0.1", port), Handler)
+        self.runs = runs_mod.RunManager(state_dir(), cfg.get("max_runs", 1))
+        self.stopping = threading.Event()  # ends events streams on shutdown
 
     def server_bind(self):
         if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
@@ -204,6 +208,8 @@ class Handler(BaseHTTPRequestHandler):
         body = {"error": str(e), "code": e.code}
         if e.field:
             body["field"] = e.field
+        if getattr(e, "problems", None):
+            body["problems"] = e.problems
         self._send_json(body, e.status)
 
     def _dispatch(self, method: str) -> None:
@@ -215,6 +221,10 @@ class Handler(BaseHTTPRequestHandler):
             self._route(method, url.path, query)
         except paths_mod.PathError as e:
             self._send_error(HttpError(e.status, e.code, str(e), e.field))
+        except runs_mod.RunError as e:
+            err = HttpError(e.status, e.code, str(e), e.field)
+            err.problems = e.problems
+            self._send_error(err)
         except HttpError as e:
             self._send_error(e)
         except (BrokenPipeError, ConnectionResetError):
@@ -279,7 +289,24 @@ class Handler(BaseHTTPRequestHandler):
             "/api/fs/roots": (("GET",), self._fs_roots),
             "/api/fs": (("GET",), self._fs),
             "/api/check": (("POST",), self._check),
+            "/api/runs": (("GET", "POST"), self._runs),
         }
+        m = _RUN_RE.match(path)
+        if m:
+            rid, action = m.group(1), m.group(2) or ""
+            if action == "cancel":
+                self._allow(method, "POST")
+                return self._send_json(self.server.runs.cancel(rid), 202)
+            self._allow(method, "GET")
+            if action == "":
+                return self._send_json(self.server.runs.view(rid))
+            if action == "events":
+                return self._events(rid, query)
+            if action == "qc":
+                return self._send_json(self.server.runs.qc_summary(rid))
+            if action == "report":
+                return self._report(rid)
+            raise HttpError(404, "not_found", f"no such endpoint: {path}")
         if path not in routes:
             raise HttpError(404, "not_found", f"no such endpoint: {path}")
         methods, fn = routes[path]
@@ -385,6 +412,55 @@ class Handler(BaseHTTPRequestHandler):
         )
         self.server.recent.add(input_dir)
         self._send_json(result)
+
+    def _runs(self, query) -> None:
+        mgr = self.server.runs
+        if self.command == "GET":
+            return self._send_json({"runs": mgr.list()})
+        req = self._body()
+
+        def check(input_dir, output, work, formats, channels):
+            return check_mod.check_acquisition(
+                input_dir, output=output, work=work, formats=formats, channels=channels
+            )
+
+        prepared = runs_mod.prepare(req, self.server.roots, check)
+        run = mgr.submit(prepared)
+        self.server.recent.add(prepared["input"])
+        self._send_json(run, 201)
+
+    def _events(self, rid: str, query) -> None:
+        mgr = self.server.runs
+        mgr.get(rid)  # 404 before the headers
+        try:
+            since = int((query.get("since") or ["0"])[0])
+        except ValueError:
+            raise HttpError(
+                422, "bad_value", "since must be an integer", "since"
+            ) from None
+        self.send_response(200)
+        self._cors()
+        self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+        for data in mgr.follow(rid, since, stop=self.server.stopping):
+            self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
+            self.wfile.flush()
+        self.wfile.write(b"0\r\n\r\n")
+        self.wfile.flush()
+
+    def _report(self, rid: str) -> None:
+        path = self.server.runs.qc_report(rid)
+        body = path.read_bytes()
+        self.send_response(200)
+        self._cors()
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
 
     def _file(self, path: str) -> None:
         real = paths_mod.resolve(path, self.server.roots)
