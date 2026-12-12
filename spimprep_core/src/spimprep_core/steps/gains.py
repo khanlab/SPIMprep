@@ -139,6 +139,8 @@ def estimate_gains(
         initializer=_init,
         initargs=(src, mask_ch, thr, z_step, ds, sigma),
         label="tile gains",
+        unit="samples",
+        stage="tile gains",
         n_reports=4,
     )
     log.info("measured %d overlap samples in %.0fs", len(tasks), time.time() - t0)

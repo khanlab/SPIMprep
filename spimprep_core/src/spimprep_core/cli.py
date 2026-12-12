@@ -69,6 +69,15 @@ def _common(p):
     g.add_argument("-q", "--quiet", action="store_true")
 
 
+def _events_opt(p):
+    p.add_argument(
+        "--events",
+        metavar="FILE",
+        help="append progress events to FILE as NDJSON, one JSON object per "
+        "line ('-': stdout); see spimprep_core.events",
+    )
+
+
 def _import_opts(p):
     g = p.add_argument_group("import")
     g.add_argument(
@@ -198,6 +207,7 @@ def build_parser() -> argparse.ArgumentParser:
         _register_opts,
         _fuse_opts,
         _output_opts,
+        _events_opt,
         _common,
     ):
         f(p)
@@ -206,6 +216,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("input")
     p.add_argument("work")
     _import_opts(p)
+    _events_opt(p)
     _common(p)
 
     p = sub.add_parser(
@@ -217,11 +228,13 @@ def build_parser() -> argparse.ArgumentParser:
     m.add_argument("--fit-only", action="store_true")
     m.add_argument("--apply-only", action="store_true")
     _flatfield_opts(p)
+    _events_opt(p)
     _common(p)
 
     p = sub.add_parser("register", help="channel scoring, registration, tile gains")
     p.add_argument("work")
     _register_opts(p)
+    _events_opt(p)
     _common(p)
 
     p = sub.add_parser(
@@ -231,6 +244,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("output", help="sample.ome.zarr and/or sample.ims")
     _fuse_opts(p)
     _output_opts(p)
+    _events_opt(p)
     _common(p)
 
     p = sub.add_parser("convert", help="OME-Zarr ([t,]c,z,y,x uint16) -> Imaris .ims")
@@ -247,6 +261,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="hex colours (default: red, green, blue, ...)",
     )
     _imaris_opts(p)
+    _events_opt(p)
     _common(p)
 
     p = sub.add_parser(
@@ -272,6 +287,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="exit with status 3 when a check is flagged",
     )
+    _events_opt(p)
     _common(p)
 
     p = sub.add_parser(
@@ -347,6 +363,13 @@ def main(argv=None) -> int:
     if args.command == "update":
         return update.run_update(check_only=args.check, dry_run=args.dry_run)
     update.notice()
+    from . import events
+
+    with events.session(getattr(args, "events", None)):
+        return _run_command(args)
+
+
+def _run_command(args) -> int:
     cfg = resolve_config(args)
     from . import pipeline
 

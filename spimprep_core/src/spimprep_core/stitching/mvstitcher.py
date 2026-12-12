@@ -17,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
+from .. import events
 from .. import parallel
 from . import _fusion_pool
 from .base import RegistrationResult, StitchBackend, TileSet, register_backend
@@ -322,6 +323,9 @@ class MultiviewStitcherBackend(StitchBackend):
             "batches": [],
             "pool_s": 0.0,
             "capture": False,
+            # progress events: finished level-0 output blocks
+            "blocks_done": 0,
+            "blocks_total": _n_output_blocks(sims, osp, output_chunksize),
         }
         bboxes = _fusion_pool.tile_bboxes(
             tiles.origins,
@@ -371,16 +375,17 @@ class MultiviewStitcherBackend(StitchBackend):
             if state["executor"] is None:
                 start_pool(func)
             tb = time.time()
+            level = 0 if func is state["func"] else 1
             if dispatch == "per_task" or func is not state["func"]:
                 # pyramid levels (or per-task dispatch): pickle func per task
-                list(state["executor"].map(func, block_ids))
+                results = state["executor"].map(func, block_ids)
             else:
-                list(
-                    state["executor"].map(
-                        _fusion_pool.run, block_ids, chunksize=block_run
-                    )
+                results = state["executor"].map(
+                    _fusion_pool.run, block_ids, chunksize=block_run
                 )
-            level = 0 if func is state["func"] else 1
+            for _ in results:
+                if level == 0:
+                    _block_done(state)
             state["batches"].append((len(block_ids), time.time() - tb, level))
 
         t0 = time.time()
@@ -557,6 +562,18 @@ def output_zarr_kwargs(ngff: str, compressor=None) -> dict:
     return zkw
 
 
+def _n_output_blocks(sims, osp, output_chunksize) -> int:
+    """Level-0 output blocks (non-spatial dims x spatial chunk grid)."""
+    ns = [int(n) for d, n in sims[0].sizes.items() if d not in ("z", "y", "x")]
+    grid = [-(-int(osp["shape"][d]) // int(output_chunksize[d])) for d in "zyx"]
+    return int(np.prod(ns + grid))
+
+
+def _block_done(state, n: int = 1) -> None:
+    state["blocks_done"] += n
+    events.progress(state["blocks_done"], state["blocks_total"], "blocks")
+
+
 def _level1_factors(osp):
     """multiview-stitcher's level-1 downscale factors (z, y, x) if each is 1 or
     2 (then a level-1 chunk is made of whole level-0 blocks), else None."""
@@ -636,11 +653,14 @@ def _fuse_with_level1(
     osp = info["output_stack_properties"]
     if make_func is not None:
         func = make_func(info)
+    state["blocks_total"] = int(np.prod(nblocks))
+    events.progress(0, state["blocks_total"], "blocks")
     start_pool(func)
     if not level1:
         block_ids = list(np.ndindex(*nblocks))
         tb = time.time()
-        list(state["executor"].map(_fusion_pool.run, block_ids, chunksize=4))
+        for _ in state["executor"].map(_fusion_pool.run, block_ids, chunksize=4):
+            _block_done(state)
         state["batches"].append((len(block_ids), time.time() - tb, 0))
         log.info("level 0: %d blocks in %.1fs", len(block_ids), time.time() - tb)
 
@@ -683,7 +703,10 @@ def _fuse_with_level1(
                 )
                 tasks.append((members, store1, region1, shape0, factors))
         tb = time.time()
-        n_done = sum(state["executor"].map(_fusion_pool.run_group, tasks))
+        n_done = 0
+        for n in state["executor"].map(_fusion_pool.run_group, tasks):
+            n_done += n
+            _block_done(state, n)
         state["batches"].append((n_done, time.time() - tb, 0))
         log.info("level 0 and 1: %d blocks in %.1fs", n_done, time.time() - tb)
 

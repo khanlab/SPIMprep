@@ -173,6 +173,7 @@ def import_tiles(src_dir, work, cfg: dict) -> TileLayout:
             shard[0],
         ),
         label="import",
+        unit="tile slabs",
     )
     dt = time.time() - t0
     total = sum(r[0] for r in results) / 1e9

@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .. import events
 from ..layout import TileLayout
 from ..stitching import TileSet, get_backend
 from . import channels as channel_scoring
@@ -100,7 +101,11 @@ def register(work, cfg: dict) -> dict:
         layout.channels[reg_channel],
     )
     backend = get_backend(rcfg.get("backend", "multiview-stitcher"))
+    # one unit: the backend runs the pairwise registrations and the global
+    # optimisation in one call
+    events.progress(0, 1, "stage", stage="registration")
     result = backend.register(tiles, reg_channel, include, rcfg)
+    events.progress(1, 1, "stage", stage="registration")
     save_affines(work / AFFINES_NPZ, result.affines)
     for i, A in enumerate(result.affines):
         log.debug("tile %d translation %s", i, np.round(A[:3, 3], 2).tolist())

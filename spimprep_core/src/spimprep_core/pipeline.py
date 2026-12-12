@@ -36,6 +36,7 @@ import time
 from pathlib import Path
 
 from . import config as config_mod
+from . import events
 from . import parallel
 from . import provenance
 from .config import n_workers
@@ -100,7 +101,9 @@ def run_import(src_dir, work, cfg: dict):
     _prepare(cfg, work)
     # a fresh import starts a new provenance record
     provenance.save(work, {"created": provenance.now()})
-    with provenance.step(work, "import", cfg), timed_step(work, "import"):
+    with events.step("import"), provenance.step(work, "import", cfg), timed_step(
+        work, "import"
+    ):
         layout = import_tiles(src_dir, work, cfg)
     files = [f for t in layout.tiles for f in t.files]
     provenance.update(work, inputs=provenance.input_listing(layout.source_dir, files))
@@ -108,6 +111,11 @@ def run_import(src_dir, work, cfg: dict):
 
 
 def run_flatfield(work, cfg: dict, fit: bool = True, apply: bool = True):
+    with events.step("flatfield"):
+        return _run_flatfield(work, cfg, fit, apply)
+
+
+def _run_flatfield(work, cfg: dict, fit: bool, apply: bool):
     _prepare(cfg, work)
     if not cfg["flatfield"].get("enabled", True):
         log.info("flatfield correction disabled")
@@ -128,7 +136,9 @@ def run_flatfield(work, cfg: dict, fit: bool = True, apply: bool = True):
 
 def run_register(work, cfg: dict):
     _prepare(cfg, work)
-    with provenance.step(work, "register", cfg), timed_step(work, "register"):
+    with events.step("register"), provenance.step(work, "register", cfg), timed_step(
+        work, "register"
+    ):
         return register_step(work, cfg)
 
 
@@ -223,7 +233,7 @@ def run_fuse(work, out_path, cfg: dict, formats=None) -> dict:
     zarr_out = paths.get("ome_zarr", Path(work) / FUSED_WORK_ZARR)
     outputs = {k: str(v) for k, v in paths.items()}
     started, t0 = provenance.now(), time.time()
-    with timed_step(work, "fuse"):
+    with events.step("fuse"), timed_step(work, "fuse"):
         stats = fuse_step(work, zarr_out, cfg)
     doc = provenance.record_step(
         work, "fuse", cfg, started, time.time() - t0, outputs=outputs
@@ -233,7 +243,7 @@ def run_fuse(work, out_path, cfg: dict, formats=None) -> dict:
     if "imaris" in paths:
         started, t0 = provenance.now(), time.time()
         log.info("writing %s", paths["imaris"])
-        with timed_step(work, "imaris"):
+        with events.step("imaris"), timed_step(work, "imaris"):
             write_imaris(
                 zarr_out,
                 paths["imaris"],
@@ -271,8 +281,16 @@ def run_qc(work, report=None, cfg: dict | None = None, fused=None, title=None) -
     from . import qc
 
     cfg = cfg if cfg is not None else config_mod.load(work=work)
-    with timed_step(work, "qc"):
-        return qc.run(work, report=report, cfg=cfg, fused=fused, title=title)
+    with events.step("qc"), timed_step(work, "qc"):
+        summary = qc.run(work, report=report, cfg=cfg, fused=fused, title=title)
+        events.emit(
+            "qc",
+            status=summary.get("status"),
+            n_flags=summary.get("n_flags"),
+            flags=summary.get("flags", []),
+            report=summary.get("report"),
+        )
+    return summary
 
 
 def run_convert(zarr_path, ims_path, cfg: dict, channels=None, colors=None, level=0):
@@ -280,16 +298,17 @@ def run_convert(zarr_path, ims_path, cfg: dict, channels=None, colors=None, leve
     The .ims gets the OME-Zarr's provenance record (if any) plus this step."""
     parallel.set_start_method(cfg.get("start_method", "auto"))
     record = convert_record(zarr_path, level)
-    return imaris.zarr_to_ims(
-        zarr_path,
-        ims_path,
-        channel_names=channels,
-        channel_colors=colors,
-        level=level,
-        image_name=_split_suffix(ims_path)[0].name,
-        provenance=record,
-        **imaris_kwargs(cfg),
-    )
+    with events.step("convert"):
+        return imaris.zarr_to_ims(
+            zarr_path,
+            ims_path,
+            channel_names=channels,
+            channel_colors=colors,
+            level=level,
+            image_name=_split_suffix(ims_path)[0].name,
+            provenance=record,
+            **imaris_kwargs(cfg),
+        )
 
 
 def convert_record(zarr_path, level=0) -> dict:
