@@ -24,3 +24,16 @@ def test_sampled_tile_means_match_dask(run_dirs, make_cfg):
     info = {}
     inc = register.tiles_with_sample(got, info)
     assert len(inc) == len(got) and len(info["tile_means"]) == len(got)
+
+
+def test_open_stacks_threads(synthetic):
+    from spimprep_core.steps.import_tiles import open_stacks
+
+    src, _ = synthetic
+    paths = {i: str(p) for i, p in enumerate(sorted(src.glob("*.ome.tif")))}
+    one = open_stacks(paths, 1)
+    many = open_stacks(paths, 4)
+    assert list(many) == list(paths)
+    for k in paths:
+        assert many[k].path == one[k].path and many[k].shape == one[k].shape
+        assert many[k].fast and many[k].stride == one[k].stride
