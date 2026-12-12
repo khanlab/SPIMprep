@@ -316,6 +316,9 @@ class MultiviewStitcherBackend(StitchBackend):
             dict(osp["spacing"]),
         )
         method = resolve_method(tiles, affines, osp, opts)
+        # translation fusion with cupy: flatfield + gains applied on the GPU to
+        # raw chunks (identical values, no CPU float passes; issue #97)
+        device_correction = bool(opts.get("device_correction", True))
 
         state = {
             "executor": None,
@@ -412,7 +415,12 @@ class MultiviewStitcherBackend(StitchBackend):
                     batch_options,
                     zkw,
                     make_func=lambda info: translation_fuser(
-                        tiles, affines, info, str(out_path), backend
+                        tiles,
+                        affines,
+                        info,
+                        str(out_path),
+                        backend,
+                        device_correction=device_correction,
                     ),
                     level1=grouped,
                 )
@@ -467,6 +475,9 @@ class MultiviewStitcherBackend(StitchBackend):
         n_vox = int(len(tiles.channels) * np.prod(shape))
         stats = {
             "method": method,
+            "device_correction": bool(
+                device_correction and method == "translation" and backend == "cupy"
+            ),
             "backend": backend,
             "n_workers": n_workers,
             "dispatch": dispatch,
@@ -523,7 +534,7 @@ def resolve_method(tiles: TileSet, affines, osp, opts) -> str:
     return "translation" if ok else "multiview-stitcher"
 
 
-def translation_fuser(tiles, affines, info, out_path, backend):
+def translation_fuser(tiles, affines, info, out_path, backend, device_correction=True):
     """TranslationFuser for the level-0 array prepared by multiview-stitcher's
     prepare_block_fusion (same shape, chunks and block ids)."""
     import os
@@ -542,6 +553,7 @@ def translation_fuser(tiles, affines, info, out_path, backend):
         [kw["output_chunksize"][d] for d in dims],
         list(kw["nsdims"]),
         backend=backend,
+        device_correction=device_correction,
     )
 
 

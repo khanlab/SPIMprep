@@ -134,6 +134,80 @@ def _lerp(a, f, axis, xp):
     return out
 
 
+# flatfield correction and tile gains on the device (issue #97): the same float32
+# operations, in the same order, as spimprep_core.tiles.correct (and, without a
+# flatfield, stitching.base._scale_block), so the values are identical; written
+# straight to float64 for the interpolation. Without a darkfield d is 0 and
+# without gains g is 1, which give the same values as skipping those steps.
+_CORRECT_SRC = """
+float y = (float)x;
+y = y - d;
+y = y / f;
+y = fminf(fmaxf(y, lo), hi);
+y = truncf(y);
+y = y * g;
+y = rintf(y);
+y = fminf(fmaxf(y, lo), hi);
+out = (double)y;
+"""
+_DEVICE = {}  # per process: kernel and device-resident profiles
+
+
+def _correct_kernel():
+    k = _DEVICE.get("kernel")
+    if k is None:
+        import cupy
+
+        k = _DEVICE["kernel"] = cupy.ElementwiseKernel(
+            "T x, float32 f, float32 d, float32 g, float32 lo, float32 hi",
+            "float64 out",
+            _CORRECT_SRC,
+            "spimprep_flatfield_gains",
+        )
+    return k
+
+
+def _device_profiles(correction, xp):
+    """(flats, darks) of a tiles.Correction as (c, y, x) float32 device arrays,
+    uploaded once per process (darks None when all zero)."""
+    key = ("profiles", correction.key, int(xp.cuda.Device().id))
+    p = _DEVICE.get(key)
+    if p is None:
+        flats, darks = correction.profiles()
+        p = _DEVICE[key] = (
+            xp.asarray(flats),
+            None if darks is None else xp.asarray(darks),
+        )
+    return p
+
+
+def device_correct(x, xp, correction=None, factors=None, c=0, lo=(0, 0, 0)):
+    """Raw tile region x (z, y, x; integer dtype, host or device) of channel c
+    starting at tile voxel lo -> flatfield-corrected (correction), gain-scaled
+    (factors: (c, z|1, 1, 1) float32) float64 device array with the values of
+    the CPU path (CachedTileReader with the same correction and factors)."""
+    x = xp.asarray(x)
+    info = np.iinfo(x.dtype)
+    z0, y0, x0 = (int(v) for v in lo)
+    nz, ny, nx = x.shape
+    if correction is not None:
+        flats, darks = _device_profiles(correction, xp)
+        f = flats[c, y0 : y0 + ny, x0 : x0 + nx]
+        d = 0.0 if darks is None else darks[c, y0 : y0 + ny, x0 : x0 + nx]
+    else:
+        f, d = 1.0, 0.0
+    if factors is None:
+        g = 1.0
+    else:
+        fc = factors[c]  # (z|1, 1, 1)
+        if fc.shape[0] > 1:
+            fc = fc[z0 : z0 + nz]
+        g = xp.asarray(np.ascontiguousarray(fc, np.float32))
+    k = _correct_kernel()
+    f32 = np.float32
+    return k(x, f, d, g, f32(info.min), f32(info.max))
+
+
 def _cosine(x, xp):
     """multiview-stitcher's cosine ramp (float32, in place)."""
     mask = x < 1
@@ -162,6 +236,7 @@ class TranslationFuser:
         nsdims,
         backend="numpy",
         blending_widths=None,
+        device_correction=True,
     ):
         self.source = tiles.source
         self.correction = getattr(tiles, "correction", None)
@@ -185,6 +260,13 @@ class TranslationFuser:
         self.chunk = np.asarray(chunk, int)
         self.nsdims = list(nsdims)
         self.backend = backend
+        # with cupy: read raw chunks and apply flatfield + gains on the GPU
+        self.device_correction = bool(
+            device_correction
+            and backend == "cupy"
+            and self.source is not None
+            and (self.correction is not None or tiles.tile_scale is not None)
+        )
         g, self.edt_spacing, self.edt_rel_origin = support_grid(
             self.tile_shape[1:], self.spacing, blending_widths
         )
@@ -196,6 +278,7 @@ class TranslationFuser:
         self.n_blocks = 0
         self.n_tile_blocks = 0
         self._readers = {}
+        self._raw_readers = {}
 
     # --------------------------------------------------------------
     def tiles_for_block(self, J0, J1):
@@ -219,9 +302,20 @@ class TranslationFuser:
             )
         return r
 
-    def read(self, i, c, lo, hi):
+    def _raw_reader(self, i):
+        r = self._raw_readers.get(i)
+        if r is None:
+            from .base import CachedTileReader
+
+            r = self._raw_readers[i] = CachedTileReader(
+                self.source, i, self.tile_shape, self.dtype, chunks=self.tile_chunks
+            )
+        return r
+
+    def read(self, i, c, lo, hi, raw=False):
         """Gain-scaled tile i, channel c, voxels lo:hi (zyx) as a numpy array;
-        through the chunk cache (whole chunks) when it is on."""
+        through the chunk cache (whole chunks) when it is on. raw: as stored
+        (no flatfield, no gains; for device_correct)."""
         from .base import _CACHE
 
         if self.source is None:
@@ -234,7 +328,7 @@ class TranslationFuser:
                 fz = f[c : c + 1, lo[0] : hi[0]] if f.shape[1] > 1 else f[c : c + 1]
                 x = _scale_block(x[None], fz)[0]
             return x
-        r = self._reader(i)
+        r = self._raw_reader(i) if raw else self._reader(i)
         if not _CACHE["max_bytes"]:
             return r._read(
                 (slice(c, c + 1),) + tuple(slice(a, b) for a, b in zip(lo, hi))
@@ -286,8 +380,12 @@ class TranslationFuser:
             cnt = jhi - jlo + 1
             lo = base
             hi = base + cnt + (frac > 0)
-            x = self.read(i, c, lo, hi)
-            v = xp.asarray(x).astype(xp.float64)
+            if self.device_correction and xp is not np:
+                x = self.read(i, c, lo, hi, raw=True)
+                v = device_correct(x, xp, self.correction, self.factors[i], c, lo)
+            else:
+                x = self.read(i, c, lo, hi)
+                v = xp.asarray(x).astype(xp.float64)
             for ax in range(3):
                 v = _lerp(v, float(frac[ax]), ax, xp)
             v = v.astype(xp.float32)

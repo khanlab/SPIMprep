@@ -178,7 +178,9 @@ class CachedTileReader:
                 sub.append(a - lo)
             start.append(lo)
             stop.append(min(lo + c, n))
-        key = (self.source, self.i, tuple(start))
+        # raw (uncorrected, unscaled) chunks are cached apart from corrected ones
+        raw = self.correction is None and self.factors is None
+        key = (self.source, self.i, tuple(start), raw)
         x = lru.get(key)
         if x is not None:
             lru.move_to_end(key)

@@ -331,3 +331,64 @@ def test_raw_chunking():
     )
     with pytest.raises(ValueError):
         raw_chunking({"shard_zyx": [256, 256, 256], "chunk_z": 24}, (1000, 64, 64))
+
+
+def _gpu_or_skip():
+    from spimprep_core.stitching.mvstitcher import cupy_usable
+
+    ok, why = cupy_usable()
+    if not ok:
+        pytest.skip(f"no usable GPU: {why}")
+    import cupy
+
+    return cupy
+
+
+@pytest.mark.parametrize("dark", [False, True])
+@pytest.mark.parametrize("gains", [None, "z", "const"])
+def test_device_correct_matches_cpu(dark, gains):
+    """Flatfield + gains on the GPU (issue #97) give the CPU path's values."""
+    cupy = _gpu_or_skip()
+    from spimprep_core import tiles
+    from spimprep_core.stitching.translation import device_correct
+
+    rng = np.random.default_rng(0)
+    c, nz, ny, nx = 2, 20, 48, 40
+    x = rng.integers(0, 65535, (c, nz, ny, nx), dtype=np.uint16)
+    x[0, 0, :4] = 65535  # saturated, to hit the clips
+    flats = rng.uniform(0.3, 1.7, (c, ny, nx)).astype(np.float32)
+    darks = rng.uniform(0, 300, (c, ny, nx)).astype(np.float32) if dark else None
+    corr = tiles.Correction(("a", "b"), (ny, nx), ())
+    tiles._PROFILES[corr.key] = (flats, darks)
+    if gains == "z":
+        factors = rng.uniform(0.5, 1.6, (c, nz, 1, 1)).astype(np.float32)
+    elif gains == "const":
+        factors = rng.uniform(0.5, 1.6, (c, 1, 1, 1)).astype(np.float32)
+    else:
+        factors = None
+    try:
+        for corr_ in (corr, None):
+            if corr_ is None and factors is None:
+                continue
+            for ch, lo, hi in (
+                (0, (0, 0, 0), (nz, ny, nx)),
+                (1, (3, 5, 7), (17, 40, 33)),
+            ):
+                sl = tuple(slice(a, b) for a, b in zip(lo, hi))
+                sub = x[(slice(ch, ch + 1),) + sl]
+                f = None
+                if factors is not None:
+                    f = factors[ch : ch + 1]
+                    if f.shape[1] > 1:
+                        f = f[:, sl[0]]
+                if corr_ is not None:
+                    want = corr_.apply(sub, slice(ch, ch + 1), sl[1], sl[2], f)[0]
+                else:
+                    from spimprep_core.stitching.base import _scale_block
+
+                    want = _scale_block(sub, f)[0]
+                got = device_correct(sub[0], cupy, corr_, factors, ch, lo)
+                assert got.dtype == np.float64
+                np.testing.assert_array_equal(cupy.asnumpy(got), want)
+    finally:
+        tiles._PROFILES.pop(corr.key, None)
