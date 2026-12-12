@@ -339,6 +339,9 @@ def _gpu_or_skip():
     ok, why = cupy_usable()
     if not ok:
         pytest.skip(f"no usable GPU: {why}")
+    from spimprep_core.stitching.gpu_utils import preload_pip_cuda_libs
+
+    preload_pip_cuda_libs()  # NVRTC for the kernel, as fusion does
     import cupy
 
     return cupy
@@ -350,7 +353,7 @@ def test_device_correct_matches_cpu(dark, gains):
     """Flatfield + gains on the GPU (issue #97) give the CPU path's values."""
     cupy = _gpu_or_skip()
     from spimprep_core import tiles
-    from spimprep_core.stitching.translation import device_correct
+    from spimprep_core.stitching.translation import _DEVICE, device_correct
 
     rng = np.random.default_rng(0)
     c, nz, ny, nx = 2, 20, 48, 40
@@ -392,3 +395,4 @@ def test_device_correct_matches_cpu(dark, gains):
                 np.testing.assert_array_equal(cupy.asnumpy(got), want)
     finally:
         tiles._PROFILES.pop(corr.key, None)
+        _DEVICE.clear()  # device copies of the profiles (same key every case)
