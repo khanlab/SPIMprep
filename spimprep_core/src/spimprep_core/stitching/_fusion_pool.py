@@ -358,3 +358,9 @@ def run_group(task):
     l1[tuple(l1_region)] = out
     _LAST["block"] = None
     return len(members)
+
+
+def run_groups(tasks):
+    """run_group for each task in order (one worker: neighbouring level-1
+    chunks share tile chunks in this worker's chunk cache)."""
+    return sum(run_group(t) for t in tasks)

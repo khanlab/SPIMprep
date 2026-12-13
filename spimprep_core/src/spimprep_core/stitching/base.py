@@ -14,6 +14,7 @@ A_i @ (origin_i + spacing * p), with A_i the (4, 4) registration affine
 from __future__ import annotations
 
 import abc
+import itertools
 import time
 from dataclasses import dataclass, field
 from typing import Callable
@@ -170,44 +171,93 @@ class CachedTileReader:
         if not isinstance(sl, tuple):
             sl = (sl,)
         sl = sl + (slice(None),) * (self.ndim - len(sl))
-        lru = _CACHE["lru"]
-        if not _CACHE["max_bytes"] or lru is None:
+        if not _CACHE["max_bytes"] or _CACHE["lru"] is None:
             return self._read(tuple(sl))
-        # dask fuses later slicing into the read, so requests are sub-regions
-        # (ints or slices) of one chunk: read and cache that whole chunk
-        start, stop, sub = [], [], []
-        for s_, n, c in zip(sl, self.shape, self.chunks):
+        # the request is served from whole cache units (blocks of self.chunks;
+        # it may span several, e.g. a translation-fusion tile region)
+        lo, hi, squeeze = [], [], []
+        for s_, n in zip(sl, self.shape):
             if isinstance(s_, slice):
                 a, b, step = s_.indices(n)
-                if step != 1:
+                if step != 1 or b <= a:
                     return self._read(tuple(sl))
-                lo = (a // c) * c
-                if b > a and (b - 1) // c != a // c:
-                    return self._read(tuple(sl))  # spans chunks: no caching
-                sub.append(slice(a - lo, b - lo, step))
+                squeeze.append(slice(None))
             else:
                 a = int(s_) % n
-                lo = (a // c) * c
-                sub.append(a - lo)
-            start.append(lo)
-            stop.append(min(lo + c, n))
+                b = a + 1
+                squeeze.append(0)
+            lo.append(a)
+            hi.append(b)
+        ranges = [
+            range(a // c, (b - 1) // c + 1) for a, b, c in zip(lo, hi, self.chunks)
+        ]
+        # along axis 1 (z of a (c, z, y, x) tile) consecutive missing units are
+        # read with one request
+        ax = 1 if self.ndim > 1 else 0
+        out = None
+        for idx in itertools.product(
+            *[r if k != ax else (None,) for k, r in enumerate(ranges)]
+        ):
+            run = [
+                tuple((q if k == ax else idx[k]) * c for k, c in enumerate(self.chunks))
+                for q in ranges[ax]
+            ]
+            for start, x in self._units(run, ax):
+                sub, dst = [], []
+                for s0, n_, a, b in zip(start, x.shape, lo, hi):
+                    u0, u1 = max(a, s0), min(b, s0 + n_)
+                    sub.append(slice(u0 - s0, u1 - s0))
+                    dst.append(slice(u0 - a, u1 - a))
+                if out is None and all(len(r) == 1 for r in ranges):
+                    return x[tuple(sub)][tuple(squeeze)]  # a view, no copy
+                if out is None:
+                    out = np.empty([b - a for a, b in zip(lo, hi)], x.dtype)
+                out[tuple(dst)] = x[tuple(sub)]
+        return out[tuple(squeeze)]
+
+    def _units(self, run, ax):
+        """(start, unit array) for the cache units at the starts in run
+        (consecutive along axis ax); missing consecutive units are read with
+        one request and split."""
+        lru = _CACHE["lru"]
         # raw (uncorrected, unscaled) chunks are cached apart from corrected ones
         raw = self.correction is None and self.factors is None
-        key = (self.source, self.i, tuple(start), raw)
-        x = lru.get(key)
-        if x is not None:
-            lru.move_to_end(key)
-            _CACHE["hits"] += 1
-        else:
-            _CACHE["misses"] += 1
-            x = self._read(tuple(slice(a, b) for a, b in zip(start, stop)))
-            x.flags.writeable = False  # shared between blocks
-            lru[key] = x
-            _CACHE["bytes"] += x.nbytes
-            while _CACHE["bytes"] > _CACHE["max_bytes"] and len(lru) > 1:
-                _, old = lru.popitem(last=False)
-                _CACHE["bytes"] -= old.nbytes
-        return x[tuple(sub)]
+        keys = [(self.source, self.i, self.chunks, s, raw) for s in run]
+        k = 0
+        while k < len(run):
+            x = lru.get(keys[k])
+            if x is not None:
+                lru.move_to_end(keys[k])
+                _CACHE["hits"] += 1
+                yield run[k], x
+                k += 1
+                continue
+            m = k
+            while m + 1 < len(run) and keys[m + 1] not in lru:
+                m += 1
+            big = self._read(
+                tuple(
+                    slice(a, min(e + c, n))
+                    for a, e, c, n in zip(run[k], run[m], self.chunks, self.shape)
+                )
+            )
+            c = self.chunks[ax]
+            for j in range(k, m + 1):
+                part = [slice(None)] * big.ndim
+                a = run[j][ax] - run[k][ax]
+                part[ax] = slice(a, a + c)
+                x = big[tuple(part)] if m > k else big
+                if m > k:
+                    x = np.ascontiguousarray(x)
+                x.flags.writeable = False  # shared between blocks
+                _CACHE["misses"] += 1
+                lru[keys[j]] = x
+                _CACHE["bytes"] += x.nbytes
+                while _CACHE["bytes"] > _CACHE["max_bytes"] and len(lru) > 1:
+                    _, old = lru.popitem(last=False)
+                    _CACHE["bytes"] -= old.nbytes
+                yield run[j], x
+            k = m + 1
 
 
 @dataclass

@@ -93,6 +93,9 @@ fusion:
   # every input chunk is read by several output blocks. auto: 1024 with cupy
   # (adds ~1 GB RAM per worker), 0 with numpy
   chunk_cache_mb: auto
+  # what the cache holds (translation fusion): chunk (the stored raw.zarr
+  # chunks, so a tile region decodes little more than it needs) or shard
+  cache_unit: chunk
   # consecutive output blocks handed to a worker at a time (neighbours share
   # input chunks, so a run of blocks hits the chunk cache); auto: 4 with the
   # cache, else 1
