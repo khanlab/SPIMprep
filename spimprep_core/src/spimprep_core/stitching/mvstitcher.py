@@ -536,6 +536,10 @@ class MultiviewStitcherBackend(StitchBackend):
                     "tile_filtered_blocks": int(sum(w["filtered_blocks"] for w in ws)),
                     "chunk_cache_hits": int(sum(w["hits"] for w in ws)),
                     "chunk_cache_misses": int(sum(w["misses"] for w in ws)),
+                    "chunk_cache_dropped": int(sum(w.get("dropped", 0) for w in ws)),
+                    "chunk_cache_peak_mb": round(
+                        max(w.get("peak_bytes", 0) for w in ws) / 2**20, 1
+                    ),
                     "translation_tile_blocks": int(
                         sum(w.get("tile_blocks", 0) for w in ws)
                     ),

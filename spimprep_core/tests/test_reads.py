@@ -200,3 +200,21 @@ def test_cached_tile_reader_units(tmp_path):
             # each of the 2 x 10 x 2 units decoded at most once
             assert st["misses"] <= 40 and st["hits"] > 0
     set_chunk_cache(0)
+
+
+def test_fusion_task_boxes_cover_grid_in_sweep_order():
+    from spimprep_core.stitching.mvstitcher import task_boxes
+
+    grid = (2, 5, 3)
+    for box, sweep in (((1, 1, 1), "y"), ((1, 2, 3), "x"), ((2, 4, 2), "y")):
+        boxes = task_boxes(grid, box, sweep)
+        cells = [k for b in boxes for k in b]
+        assert sorted(cells) == list(np.ndindex(*grid))  # each cell once
+        ax = "zyx".index(sweep)
+        for b in boxes:
+            assert len(b) <= int(np.prod(box))
+            # the sweep axis is outermost: non-decreasing along the box
+            assert [k[ax] for k in b] == sorted(k[ax] for k in b)
+    assert task_boxes((1, 2, 2), (1, 2, 2), "x") == [
+        [(0, 0, 0), (0, 1, 0), (0, 0, 1), (0, 1, 1)]
+    ]

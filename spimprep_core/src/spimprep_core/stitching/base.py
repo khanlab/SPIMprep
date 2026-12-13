@@ -101,12 +101,33 @@ def set_chunk_cache(max_mb: float) -> None:
     from collections import OrderedDict
 
     _CACHE.update(
-        max_bytes=int(max_mb * 2**20), bytes=0, lru=OrderedDict(), hits=0, misses=0
+        max_bytes=int(max_mb * 2**20),
+        bytes=0,
+        lru=OrderedDict(),
+        hits=0,
+        misses=0,
+        dropped=0,
+        peak_bytes=0,
     )
 
 
+def drop_cached(keys) -> None:
+    """Evict these units (e.g. ones no later work of this process reads)."""
+    lru = _CACHE["lru"]
+    if not lru:
+        return
+    for k in keys:
+        x = lru.pop(k, None)
+        if x is not None:
+            _CACHE["bytes"] -= x.nbytes
+            _CACHE["dropped"] = _CACHE.get("dropped", 0) + 1
+
+
 def chunk_cache_stats() -> dict:
-    return {k: _CACHE[k] for k in ("hits", "misses", "bytes", "max_bytes")}
+    st = {k: _CACHE[k] for k in ("hits", "misses", "bytes", "max_bytes")}
+    st["dropped"] = _CACHE.get("dropped", 0)
+    st["peak_bytes"] = _CACHE.get("peak_bytes", 0)
+    return st
 
 
 class CachedTileReader:
@@ -215,14 +236,27 @@ class CachedTileReader:
                 out[tuple(dst)] = x[tuple(sub)]
         return out[tuple(squeeze)]
 
+    def _key(self, start):
+        # raw (uncorrected, unscaled) chunks are cached apart from corrected ones
+        raw = self.correction is None and self.factors is None
+        return (self.source, self.i, self.chunks, tuple(start), raw)
+
+    def cache_keys(self, lo, hi):
+        """Cache keys of the units that voxels lo:hi (all axes) touch."""
+        ranges = [
+            range(a // c, (b - 1) // c + 1) for a, b, c in zip(lo, hi, self.chunks)
+        ]
+        return [
+            self._key(tuple(q * c for q, c in zip(idx, self.chunks)))
+            for idx in itertools.product(*ranges)
+        ]
+
     def _units(self, run, ax):
         """(start, unit array) for the cache units at the starts in run
         (consecutive along axis ax); missing consecutive units are read with
         one request and split."""
         lru = _CACHE["lru"]
-        # raw (uncorrected, unscaled) chunks are cached apart from corrected ones
-        raw = self.correction is None and self.factors is None
-        keys = [(self.source, self.i, self.chunks, s, raw) for s in run]
+        keys = [self._key(s) for s in run]
         k = 0
         while k < len(run):
             x = lru.get(keys[k])
@@ -253,6 +287,7 @@ class CachedTileReader:
                 _CACHE["misses"] += 1
                 lru[keys[j]] = x
                 _CACHE["bytes"] += x.nbytes
+                _CACHE["peak_bytes"] = max(_CACHE["peak_bytes"], _CACHE["bytes"])
                 while _CACHE["bytes"] > _CACHE["max_bytes"] and len(lru) > 1:
                     _, old = lru.popitem(last=False)
                     _CACHE["bytes"] -= old.nbytes
