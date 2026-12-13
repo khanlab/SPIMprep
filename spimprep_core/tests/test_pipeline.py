@@ -377,12 +377,16 @@ def test_translation_fusion_matches_multiview_stitcher(run_dirs, tmp_path, level
     frac = np.abs(affines[:, :3, 3] - np.round(affines[:, :3, 3]))
     assert frac.max() > 0.05  # exercises the sub-voxel interpolation
     outs = {}
-    for method, cache in (
-        ("multiview-stitcher", 0),
-        ("translation", 0),
-        ("translation", 64),
+    # cache units: stored chunks or shards; tasks: single level-1 groups or
+    # boxes of them swept along y or x (issue #116)
+    for method, cache, unit, groups, sweep in (
+        ("multiview-stitcher", 0, "chunk", "[1,1,1]", "y"),
+        ("translation", 0, "chunk", "[1,1,1]", "y"),
+        ("translation", 64, "shard", "[1,1,1]", "y"),
+        ("translation", 64, "chunk", "[1,2,3]", "y"),
+        ("translation", 1, "chunk", "[2,3,2]", "x"),
     ):
-        key = f"{method}-{cache}"
+        key = f"{method}-{cache}-{unit}-{groups}-{sweep}"
         outs[key] = tmp_path / f"{key}.ome.zarr"
         args = ["fuse", str(work), str(outs[key]), "-j", "2"]
         for kv in (
@@ -390,6 +394,9 @@ def test_translation_fusion_matches_multiview_stitcher(run_dirs, tmp_path, level
             f"fusion.method={method}",
             f"fusion.pyramid_level1={level1}",
             f"fusion.chunk_cache_mb={cache}",
+            f"fusion.cache_unit={unit}",
+            f"fusion.task_groups={groups}",
+            f"fusion.task_sweep={sweep}",
             "fusion.tile_filter=true",
         ):
             args += ["--set", kv]
@@ -398,9 +405,10 @@ def test_translation_fusion_matches_multiview_stitcher(run_dirs, tmp_path, level
         assert stats["method"] == method
         if method == "translation":
             assert stats["worker_stats"]["translation_tile_blocks"] > 0
-    a = zarr.open_group(str(outs["multiview-stitcher-0"]), mode="r")
+    ref = [k for k in outs if k.startswith("multiview-stitcher")][0]
+    a = zarr.open_group(str(outs[ref]), mode="r")
     levels = [d["path"] for d in a.attrs["multiscales"][0]["datasets"]]
-    for key in ("translation-0", "translation-64"):
+    for key in [k for k in outs if k != ref]:
         b = zarr.open_group(str(outs[key]), mode="r")
         assert [d["path"] for d in b.attrs["multiscales"][0]["datasets"]] == levels
         for lv in levels:

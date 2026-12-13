@@ -9,6 +9,7 @@ only block ids are sent afterwards.
 
 from __future__ import annotations
 
+import itertools
 import logging
 import subprocess
 import sys
@@ -355,8 +356,10 @@ class MultiviewStitcherBackend(StitchBackend):
         if cache_mb in (None, "auto"):
             # GPU fusion is bound by CPU-side reads (decode + gains) and gains
             # ~1.3x from the cache; numpy fusion is bound by resampling and
-            # loses from the extra memory (whole-brain slab benchmark, #80)
-            cache_mb = 1024 if backend == "cupy" else 0
+            # loses from the extra memory (whole-brain slab benchmark, #80).
+            # 2 GB holds the sweep front of a task box (auto task_groups): each
+            # input chunk is decoded ~1.14x, 1.49x with 1 GB (#116)
+            cache_mb = 2048 if backend == "cupy" else 0
         cache_mb = float(cache_mb)
         block_run = opts.get("block_run", "auto")
         if block_run in (None, "auto"):
@@ -381,6 +384,21 @@ class MultiviewStitcherBackend(StitchBackend):
         # translation fusion with cupy: flatfield + gains applied on the GPU to
         # raw chunks (identical values, no CPU float passes; issue #97)
         device_correction = bool(opts.get("device_correction", True))
+        cache_unit = str(opts.get("cache_unit", "chunk"))
+        # level-1 groups (2x2x2 output blocks) per worker task (z, y, x), fused
+        # in order along task_sweep (issue #116)
+        task_sweep = str(opts.get("task_sweep", "auto"))
+        if task_sweep == "auto":
+            # the in-plane axis across which tiles are narrower: the sweep then
+            # keeps few tiles in its front
+            ty, tx = (int(n) for n in tiles.data.shape[-2:])
+            task_sweep = "x" if tx <= ty else "y"
+        task_groups = opts.get("task_groups", "auto")
+        if task_groups in (None, "auto"):
+            # boxes only help with the cache
+            task_groups = "auto" if cache_mb > 0 else (1, 1, 1)
+        else:
+            task_groups = tuple(int(v) for v in task_groups)
 
         state = {
             "executor": None,
@@ -483,8 +501,12 @@ class MultiviewStitcherBackend(StitchBackend):
                         str(out_path),
                         backend,
                         device_correction=device_correction,
+                        cache_unit=cache_unit,
                     ),
                     level1=grouped,
+                    task_groups=task_groups,
+                    task_sweep=task_sweep,
+                    n_workers=n_workers,
                 )
             elif grouped:
                 state["capture"] = True
@@ -499,6 +521,9 @@ class MultiviewStitcherBackend(StitchBackend):
                     start_pool,
                     batch_options,
                     zkw,
+                    task_groups=task_groups,
+                    task_sweep=task_sweep,
+                    n_workers=n_workers,
                 )
             else:
                 fusion.fuse(
@@ -525,6 +550,10 @@ class MultiviewStitcherBackend(StitchBackend):
                     "tile_filtered_blocks": int(sum(w["filtered_blocks"] for w in ws)),
                     "chunk_cache_hits": int(sum(w["hits"] for w in ws)),
                     "chunk_cache_misses": int(sum(w["misses"] for w in ws)),
+                    "chunk_cache_dropped": int(sum(w.get("dropped", 0) for w in ws)),
+                    "chunk_cache_peak_mb": round(
+                        max(w.get("peak_bytes", 0) for w in ws) / 2**20, 1
+                    ),
                     "translation_tile_blocks": int(
                         sum(w.get("tile_blocks", 0) for w in ws)
                     ),
@@ -547,6 +576,10 @@ class MultiviewStitcherBackend(StitchBackend):
             "tile_filter": tile_filter,
             "chunk_cache_mb": cache_mb,
             "block_run": block_run,
+            "cache_unit": cache_unit,
+            "task_groups": state.get("task_groups") if grouped else None,
+            "task_sweep": task_sweep if grouped else None,
+            "n_tasks": state.get("n_tasks"),
             "pyramid_level1": "workers" if grouped else "mvs",
             "worker_stats": state.get("worker"),
             "tiles_per_block": state.get("tiles_per_block"),
@@ -596,7 +629,15 @@ def resolve_method(tiles: TileSet, affines, osp, opts) -> str:
     return "translation" if ok else "multiview-stitcher"
 
 
-def translation_fuser(tiles, affines, info, out_path, backend, device_correction=True):
+def translation_fuser(
+    tiles,
+    affines,
+    info,
+    out_path,
+    backend,
+    device_correction=True,
+    cache_unit="chunk",
+):
     """TranslationFuser for the level-0 array prepared by multiview-stitcher's
     prepare_block_fusion (same shape, chunks and block ids)."""
     import os
@@ -616,6 +657,7 @@ def translation_fuser(tiles, affines, info, out_path, backend, device_correction
         list(kw["nsdims"]),
         backend=backend,
         device_correction=device_correction,
+        cache_unit=cache_unit,
     )
 
 
@@ -661,6 +703,49 @@ def _level1_factors(osp):
     return f if all(x in (1, 2) for x in f) and max(f) == 2 else None
 
 
+def task_boxes(grid, box, sweep="y"):
+    """Split a (z, y, x) grid into boxes of box (clipped at the edges), in
+    z, y, x order of their corners; each box lists its cells with the sweep
+    axis ("z", "y" or "x") outermost, then the other axes in z, y, x order.
+    A worker fusing the cells of a box in this order reuses the tile chunks
+    shared by neighbouring cells along the sweep while they are cached (the
+    cross-section of the box is the cache's working set)."""
+    ax = "zyx".index(sweep)
+    order = [ax] + [a for a in range(3) if a != ax]
+    box = [max(1, int(b)) for b in box]
+    out = []
+    for corner in itertools.product(*[range(0, n, b) for n, b in zip(grid, box)]):
+        rng = [range(c, min(c + b, n)) for c, b, n in zip(corner, box, grid)]
+        cells = []
+        for t in itertools.product(*[rng[a] for a in order]):
+            k = [0, 0, 0]
+            for a, v in zip(order, t):
+                k[a] = v
+            cells.append(tuple(k))
+        out.append(cells)
+    return out
+
+
+def auto_task_groups(grid, sweep, n_workers, n_other=1, per_worker=3):
+    """Level-1 groups per fusion task (z, y, x) for a (z, y, x) grid of groups
+    (n_other: channels etc., one task set each): one z group, 7 groups along
+    the sweep axis and 4 across it, halved (the larger first) until there are
+    at least per_worker tasks per worker. With a 2 GB cache this decodes each
+    input chunk ~1.15x on the reference whole brain (issue #116)."""
+    ax = "zyx".index(sweep)
+    box = [1, 4, 4]
+    box[ax] = 7
+    box = [min(b, n) for b, n in zip(box, grid)]
+
+    def n_tasks(b):
+        return n_other * int(np.prod([-(-n // k) for n, k in zip(grid, b)]))
+
+    while n_tasks(box) < per_worker * max(1, n_workers) and max(box) > 1:
+        k = int(np.argmax(box))
+        box[k] = -(-box[k] // 2)
+    return tuple(box)
+
+
 def _fuse_with_level1(
     sims,
     osp,
@@ -674,6 +759,9 @@ def _fuse_with_level1(
     zkw,
     make_func=None,
     level1=True,
+    task_groups=(1, 1, 1),
+    task_sweep="y",
+    n_workers=1,
 ):
     """Level 0 like multiview-stitcher's fuse(output_zarr_url=...), but each
     task fuses the 2x2x2 level-0 blocks of one level-1 chunk and writes that
@@ -683,7 +771,9 @@ def _fuse_with_level1(
     make_func(info) -> block function replacing multiview-stitcher's (info:
     prepare_block_fusion's result), e.g. the translation-only fuser.
     level1=False: level 0 only (one task per block); multiview-stitcher builds
-    every other level."""
+    every other level.
+    task_groups (z, y, x): level-1 groups per task, fused in order along
+    task_sweep (see task_boxes), or "auto" (auto_task_groups for n_workers)."""
     import itertools
     import os
     import shutil
@@ -758,7 +848,7 @@ def _fuse_with_level1(
             mode="w",
             **dict(zkw),
         )
-        tasks = []
+        groups = {}
         for ns in np.ndindex(*nblocks[:n_ns]):
             # groups cover every level-0 block (a last block of 1 voxel only
             # contributes to level 0)
@@ -775,10 +865,23 @@ def _fuse_with_level1(
                     slice(min(ki * c, s1), min((ki + 1) * c, s1))
                     for ki, c, s1 in zip(k, chunks0[n_ns:], shape1[n_ns:])
                 )
-                tasks.append((members, store1, region1, shape0, factors))
+                groups[ns + k] = (members, store1, region1, shape0, factors)
+        # one task per box of level-1 groups, fused in sweep order by one
+        # worker, so its chunk cache serves the tile chunks the groups share
+        ggrid = [-(-n // f) for n, f in zip(nblocks[n_ns:], factors)]
+        n_ns_total = int(np.prod(nblocks[:n_ns]))
+        if task_groups == "auto":
+            task_groups = auto_task_groups(ggrid, task_sweep, n_workers, n_ns_total)
+        state["task_groups"] = [int(v) for v in task_groups]
+        tasks = [
+            [groups[ns + k] for k in box]
+            for ns in np.ndindex(*nblocks[:n_ns])
+            for box in task_boxes(ggrid, task_groups, task_sweep)
+        ]
+        state["n_tasks"] = len(tasks)
         tb = time.time()
         n_done = 0
-        for n in state["executor"].map(_fusion_pool.run_group, tasks):
+        for n in state["executor"].map(_fusion_pool.run_groups, tasks):
             n_done += n
             _block_done(state, n)
         state["batches"].append((n_done, time.time() - tb, 0))

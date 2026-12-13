@@ -358,3 +358,26 @@ def run_group(task):
     l1[tuple(l1_region)] = out
     _LAST["block"] = None
     return len(members)
+
+
+def run_groups(tasks):
+    """run_group for each task in order (one worker: neighbouring level-1
+    chunks share tile chunks in this worker's chunk cache). With a block
+    function that lists its cache keys (TranslationFuser.cache_keys), each
+    cached unit is evicted after the last group of these tasks that reads it,
+    so the cache holds only units still to be used (issue #116)."""
+    keys_of = getattr(_FUNC, "cache_keys", None)
+    if keys_of is None or len(tasks) < 2:
+        return sum(run_group(t) for t in tasks)
+    from .base import drop_cached
+
+    keys = [{k for b in t[0] for k in keys_of(b)} for t in tasks]
+    last = {}
+    for j, ks in enumerate(keys):
+        for k in ks:
+            last[k] = j
+    n = 0
+    for j, t in enumerate(tasks):
+        n += run_group(t)
+        drop_cached([k for k in keys[j] if last[k] == j])
+    return n
