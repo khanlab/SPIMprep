@@ -96,6 +96,13 @@ fusion:
   # what the cache holds (translation fusion): chunk (the stored raw.zarr
   # chunks, so a tile region decodes little more than it needs) or shard
   cache_unit: chunk
+  # level-1 groups (2x2x2 output blocks) per worker task (z, y, x), fused in
+  # order along task_sweep (y or x), so the worker's cache serves the tile
+  # chunks neighbouring groups share; each cached unit is dropped after its
+  # last use in the task. auto: with the cache, 7 groups along the sweep and 4
+  # across (fewer if that leaves < 3 tasks per worker), else single groups
+  task_groups: auto
+  task_sweep: auto # auto: across the narrower tile axis (y or x)
   # consecutive output blocks handed to a worker at a time (neighbours share
   # input chunks, so a run of blocks hits the chunk cache); auto: 4 with the
   # cache, else 1
