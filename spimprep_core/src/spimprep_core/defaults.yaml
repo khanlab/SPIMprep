@@ -100,6 +100,10 @@ fusion:
   # level-1 chunk and writes it, so level 0 is not read back) or mvs
   # (multiview-stitcher builds it from level 0 afterwards). Same voxels.
   pyramid_level1: workers
+  # translation fusion with cupy: read the raw tile chunks and apply the
+  # flatfield and tile gains on the GPU (identical values; takes the two float
+  # passes per chunk off the CPU). false: apply them on the CPU as they are read
+  device_correction: true
 
 ome_zarr:
   ngff_version: "0.4"
