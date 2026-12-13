@@ -1,7 +1,8 @@
 """Per-tile intensity gains from registered tile overlaps.
 
 For each overlapping face-neighbour pair and z bin, the overlap is read from
-both tiles (every z_step-th plane, downsampled in y/x), smoothed and masked to
+both tiles (every z_step-th plane, downsampled in y/x; all samples of a tile and
+z bin in one read, so each chunk is decoded once), smoothed and masked to
 tissue, and the median log ratio is taken per channel. Log gains are solved by
 robust least squares over all pairs (see normalize.py), per tile and channel
 (mode "tile") or also per z bin (mode "tile_z"). Applied lazily during fusion:
@@ -31,24 +32,61 @@ GAINS_QC_JSON = "qc/tilegains.json"
 _W: dict = {}
 
 
-def _init(path, mask_ch, thr, z_step, ds, sigma):
-    _W.update(
-        path=path, mask_ch=mask_ch, thr=thr, z_step=z_step, ds=ds, sigma=sigma, arr=None
-    )
+def _init(path, mask_ch, thr, sigma):
+    _W.update(path=path, mask_ch=mask_ch, thr=thr, sigma=sigma, arr=None)
 
 
-def _measure(p, b, i, j, za0, za1, dz, si, sj, ext):
+def _read_group(keys):
+    """The overlap samples of one tile and z bin (keys as TileArray indices),
+    reading each chunk once (a tile's x overlaps with both neighbours span
+    nearly all of its chunks)."""
     if _W["arr"] is None:
         _W["arr"] = _W["path"].open()
-    a, ds, zs = _W["arr"], _W["ds"], _W["z_step"]
-    (ya, xa), (yb, xb), (ey, ex) = si, sj, ext
-    A = a[i, :, za0:za1:zs, ya : ya + ey : ds, xa : xa + ex : ds]
-    B = a[j, :, za0 + dz : za1 + dz : zs, yb : yb + ey : ds, xb : xb + ex : ds]
+    return _W["arr"].read_many(keys)
+
+
+def _measure(p, b, A, B):
     n = min(A.shape[1], B.shape[1])
     out = inorm.overlap_log_ratios(
         A[:, :n], B[:, :n], _W["mask_ch"], _W["thr"], sigma=_W["sigma"]
     )
     return p, b, out
+
+
+def _sample_keys(tasks, z_step, ds):
+    """Group the overlap sample reads by tile and z bin.
+
+    tasks: (p, b, i, j, za0, za1, dz, (ya, xa), (yb, xb), (ey, ex)), as built in
+    estimate_gains. Returns (groups, where): groups holds one list of
+    TileArray keys per (tile, z bin b of the pair), and where[k] is
+    ((group, index) of A, (group, index) of B) for task k. The keys are those
+    of the per-pair reads, so the samples (and the gains) are unchanged.
+    Grouping by the pair's bin rather than by the first plane read keeps a
+    neighbour's read, shifted by dz to a few planes before the bin edge, out
+    of the previous bin's group (which would decode those chunks twice)."""
+    gid: dict = {}
+    groups: list = []
+    where = []
+    for p, b, i, j, za0, za1, dz, (ya, xa), (yb, xb), (ey, ex) in tasks:
+        loc = []
+        for t, z0, z1, y0, x0 in (
+            (i, za0, za1, ya, xa),
+            (j, za0 + dz, za1 + dz, yb, xb),
+        ):
+            key = (
+                t,
+                slice(None),
+                slice(z0, z1, z_step),
+                slice(y0, y0 + ey, ds),
+                slice(x0, x0 + ex, ds),
+            )
+            g = gid.setdefault((t, b), len(gid))
+            if g == len(groups):
+                groups.append([])
+            groups[g].append(key)
+            loc.append((g, len(groups[g]) - 1))
+        where.append(tuple(loc))
+    return groups, where
 
 
 def estimate_gains(
@@ -132,18 +170,41 @@ def estimate_gains(
                 )
             )
     t0 = time.time()
-    results = parallel.run_tasks(
-        _measure,
-        tasks,
+    groups, where = _sample_keys(tasks, z_step, ds)
+    samples = parallel.run_tasks(
+        _read_group,
+        [(g,) for g in groups],
         n_workers(cfg),
         initializer=_init,
-        initargs=(src, mask_ch, thr, z_step, ds, sigma),
+        initargs=(src, mask_ch, thr, sigma),
+        label="tile gains: read",
+        unit="tile z bins",
+        stage="tile gains: read",
+        n_reports=4,
+    )
+    t1 = time.time()
+    results = parallel.run_tasks(
+        _measure,
+        [
+            (t[0], t[1], samples[ga][ka], samples[gb][kb])
+            for t, ((ga, ka), (gb, kb)) in zip(tasks, where)
+        ],
+        n_workers(cfg),
+        initializer=_init,
+        initargs=(src, mask_ch, thr, sigma),
         label="tile gains",
         unit="samples",
         stage="tile gains",
         n_reports=4,
     )
-    log.info("measured %d overlap samples in %.0fs", len(tasks), time.time() - t0)
+    del samples
+    log.info(
+        "measured %d overlap samples in %.0fs (read %d tile z bins in %.0fs)",
+        len(tasks),
+        time.time() - t0,
+        len(groups),
+        t1 - t0,
+    )
 
     n_pairs, n_bins = len(overlaps), len(z_bins)
     R = np.full((n_ch, n_pairs, n_bins), np.nan)
