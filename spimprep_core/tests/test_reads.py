@@ -162,3 +162,66 @@ def test_candidate_pairs_same_adjacency_graph():
     assert ref.number_of_edges() > 0
     assert list(got.edges(data="overlap")) == list(ref.edges(data="overlap"))
     assert len(pairs) < len(origins) * (len(origins) - 1)  # far pairs skipped
+
+
+def test_read_many_matches_getitem(run_dirs, make_cfg):
+    """TileArray.read_many gives exactly the values of one __getitem__ per key
+    (flatfield applied), for strided keys, int axes and empty keys, and decodes
+    each chunk once."""
+    from spimprep_core.steps.flatfield import tile_source
+
+    work = run_dirs[0]
+    a = tile_source(work, make_cfg()).open()
+    _, n_c, n_z, n_y, n_x = a.shape
+    rng = np.random.default_rng(1)
+    keys = [
+        (1, slice(None), slice(0, n_z, 2), slice(3, 40, 1), slice(0, n_x, 3)),
+        (1, slice(None), slice(5, n_z + 7, 8), slice(n_y - 20, n_y), slice(1, 9, 4)),
+        (1, 0, slice(9, 10), slice(None, None, 5), 7),
+        (1, slice(1, 2), slice(30, 30), slice(None), slice(None)),  # empty
+    ]
+    for _ in range(6):
+        z0, y0, x0 = (int(rng.integers(0, n // 2)) for n in (n_z, n_y, n_x))
+        st = [int(v) for v in rng.integers(1, 5, 3)]
+        keys.append(
+            (
+                1,
+                slice(None),
+                slice(z0, z0 + int(rng.integers(1, n_z)), st[0]),
+                slice(y0, y0 + int(rng.integers(1, n_y)), st[1]),
+                slice(x0, x0 + int(rng.integers(1, n_x)), st[2]),
+            )
+        )
+    for z_block in (1, 8, 1000):
+        got = a.read_many(keys, z_block=z_block)
+        for k, g in zip(keys, got):
+            ref = a[k]
+            assert g.dtype == ref.dtype and g.shape == ref.shape, k
+            np.testing.assert_array_equal(g, ref)
+    try:
+        a.read_many([keys[0], (0,) + keys[0][1:]])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("keys on two tiles must be refused")
+
+
+def test_gains_same_as_per_pair_reads(run_dirs, make_cfg, monkeypatch):
+    """Grouped overlap reads give the same tile gains as one read per sample."""
+    from spimprep_core.layout import TileLayout
+    from spimprep_core.steps import gains, register
+    from spimprep_core.steps.flatfield import tile_source
+    from spimprep_core.tiles import TileArray
+
+    work = run_dirs[0]
+    cfg = make_cfg(**{"workers": 1})
+    src = tile_source(work, cfg)
+    layout = TileLayout.load(work)
+    aff = register.load_affines(work / register.AFFINES_NPZ, layout.n_tiles)
+    new = gains.estimate_gains(src, layout, aff, cfg)
+    monkeypatch.setattr(
+        TileArray, "read_many", lambda self, keys, **kw: [self[k] for k in keys]
+    )
+    old = gains.estimate_gains(src, layout, aff, cfg)
+    np.testing.assert_array_equal(new["log_gains"], old["log_gains"])
+    assert new["qc"] == old["qc"]

@@ -158,6 +158,67 @@ class TileArray:
         )
         return x
 
+    def read_many(self, keys, z_block: int = 64) -> list:
+        """[self[k] for k in keys], the same values, but reading the bounding box
+        of all the keys z_block planes at a time (whole chunks along z), so a
+        chunk shared by several keys (e.g. one tile's overlaps with each of its
+        neighbours) is decoded once instead of once per key. Keys are indexed as
+        in __getitem__ (ints / slices with step >= 1) and must be on one tile.
+        Every chunk of the box is read: best when the keys cover most of it."""
+        t0 = time.perf_counter()
+        norm = [_as_slices(k, self.shape) for k in keys]
+        rng = [[s.indices(n) for s, n in zip(sl, self.shape)] for sl, _ in norm]
+        raw = [np.empty([len(range(*r)) for r in rk], self.dtype) for rk in rng]
+        live = [k for k, x in enumerate(raw) if x.size]
+        if live:
+            lo = [min(rng[k][ax][0] for k in live) for ax in range(self.ndim)]
+            hi = [max(range(*rng[k][ax])[-1] + 1 for k in live) for ax in range(5)]
+            if hi[0] - lo[0] != 1:
+                raise ValueError("read_many: all keys must be on one tile")
+            cz = int(self.arr.chunks[2])
+            zb = cz * max(1, -(-int(z_block) // cz))
+            box_c = (slice(lo[0], hi[0]), slice(lo[1], hi[1]))
+            box_yx = (slice(lo[3], hi[3]), slice(lo[4], hi[4]))
+            for zc in range((lo[2] // cz) * cz, hi[2], zb):
+                z0, z1 = max(zc, lo[2]), min(zc + zb, hi[2])
+                sel = box_c + (slice(z0, z1),) + box_yx
+                block = None
+                for k in live:
+                    (ca, cb, cs), (za, zz, zs), (ya, yb, ys), (xa, xb, xs) = rng[k][1:]
+                    n_z = len(range(za, zz, zs))
+                    q0 = max(0, -(-(z0 - za) // zs))  # key k's planes in [z0, z1)
+                    q1 = min(n_z, -(-(z1 - za) // zs))
+                    if q1 <= q0:
+                        continue
+                    if block is None:
+                        block = self.arr[sel]
+                        readstats.add(
+                            "chunk_decoded",
+                            readstats.chunk_bytes(
+                                sel, self.shape, self.arr.chunks, self.dtype.itemsize
+                            ),
+                        )
+                    zr = slice(za + q0 * zs - z0, za + (q1 - 1) * zs - z0 + 1, zs)
+                    raw[k][:, :, q0:q1] = block[
+                        :,
+                        slice(ca - lo[1], cb - lo[1], cs),
+                        zr,
+                        slice(ya - lo[3], yb - lo[3], ys),
+                        slice(xa - lo[4], xb - lo[4], xs),
+                    ]
+        corr = self.source.correction
+        out = []
+        for (sl, ints), x in zip(norm, raw):
+            if corr is not None and x.size:
+                x = corr.apply(x, sl[1], sl[3], sl[4])
+            if ints:
+                x = x.reshape([n for ax, n in enumerate(x.shape) if ax not in ints])
+            out.append(x)
+        readstats.add(
+            "tile_request", sum(x.nbytes for x in out), time.perf_counter() - t0
+        )
+        return out
+
 
 @dataclass(frozen=True)
 class TileSource:
