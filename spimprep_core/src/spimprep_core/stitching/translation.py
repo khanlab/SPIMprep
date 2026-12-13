@@ -215,6 +215,21 @@ def _cosine(x, xp):
     return xp.clip(x, 0, 1)
 
 
+def cache_unit_shape(source, tile_chunks, cache_unit="chunk"):
+    """(c, z, y, x) shape of the chunk cache units of a (tile, c, z, y, x) zarr
+    source: its stored chunks ("chunk", inside shards) or tile_chunks
+    ("shard": the dask chunks, i.e. the shards)."""
+    if cache_unit == "shard" or source is None:
+        return tuple(tile_chunks)
+    if cache_unit != "chunk":
+        raise ValueError(
+            f"fusion.cache_unit must be chunk or shard, not {cache_unit!r}"
+        )
+    import zarr
+
+    return tuple(int(c) for c in zarr.open_array(str(source), mode="r").chunks[1:])
+
+
 class TranslationFuser:
     """Fuses one output block (a multiview-stitcher block id: non-spatial
     indices, then z, y, x block indices) and writes it to the level-0 zarr
@@ -237,6 +252,7 @@ class TranslationFuser:
         backend="numpy",
         blending_widths=None,
         device_correction=True,
+        cache_unit="chunk",
     ):
         self.source = tiles.source
         self.correction = getattr(tiles, "correction", None)
@@ -244,6 +260,10 @@ class TranslationFuser:
         self.n_tiles = tiles.n_tiles
         self.tile_shape = tuple(int(n) for n in tiles.data.shape[1:])  # c z y x
         self.tile_chunks = tuple(int(c) for c in tiles.data.chunksize[1:])
+        # chunk cache unit (c, z, y, x): the stored chunk (what zarr decodes;
+        # a tile region decodes little more than it needs) or the shard / dask
+        # chunk (whole shards per miss; issue #116)
+        self.cache_unit = cache_unit_shape(tiles.source, self.tile_chunks, cache_unit)
         self.dtype = np.dtype(tiles.data.dtype)
         self.factors = [
             None if tiles.tile_scale is None else np.asarray(tiles.tile_scale(i))
@@ -297,7 +317,7 @@ class TranslationFuser:
                 self.tile_shape,
                 self.dtype,
                 self.factors[i],
-                chunks=self.tile_chunks,
+                chunks=self.cache_unit,
                 correction=self.correction,
             )
         return r
@@ -308,13 +328,13 @@ class TranslationFuser:
             from .base import CachedTileReader
 
             r = self._raw_readers[i] = CachedTileReader(
-                self.source, i, self.tile_shape, self.dtype, chunks=self.tile_chunks
+                self.source, i, self.tile_shape, self.dtype, chunks=self.cache_unit
             )
         return r
 
     def read(self, i, c, lo, hi, raw=False):
         """Gain-scaled tile i, channel c, voxels lo:hi (zyx) as a numpy array;
-        through the chunk cache (whole chunks) when it is on. raw: as stored
+        through the chunk cache (whole cache units) when it is on. raw: as stored
         (no flatfield, no gains; for device_correct)."""
         from .base import _CACHE
 
@@ -333,17 +353,7 @@ class TranslationFuser:
             return r._read(
                 (slice(c, c + 1),) + tuple(slice(a, b) for a, b in zip(lo, hi))
             )[0]
-        out = np.empty([b - a for a, b in zip(lo, hi)], self.dtype)
-        ch = self.tile_chunks[1:]
-        ranges = [range(a // k, (b - 1) // k + 1) for a, b, k in zip(lo, hi, ch)]
-        for idx in itertools.product(*ranges):
-            src, dst = [], []
-            for a, b, k, q in zip(lo, hi, ch, idx):
-                s0, s1 = max(a, q * k), min(b, (q + 1) * k)
-                src.append(slice(s0, s1))
-                dst.append(slice(s0 - a, s1 - a))
-            out[tuple(dst)] = r[(c,) + tuple(src)]
-        return out
+        return r[(c,) + tuple(slice(int(a), int(b)) for a, b in zip(lo, hi))]
 
     # --------------------------------------------------------------
     def fuse_block(self, c, J0, J1):
@@ -362,13 +372,15 @@ class TranslationFuser:
             # process's pool (multiview-stitcher does the same per block)
             cupy.get_default_memory_pool().free_all_blocks()
 
-    def _fuse_block(self, xp, c, J0, J1):
-        sel = self.tiles_for_block(J0, J1)
+    def tile_regions(self, J0, J1):
+        """(tile, jlo, jhi, lo, hi, frac) for output voxels J0:J1 (zyx): the
+        block-local output range jlo..jhi (inclusive) each overlapping tile
+        covers, the tile voxels lo:hi it reads and the sub-voxel offset."""
         L = J1 - J0
         Ox = self.out_origin + J0 * self.spacing  # block origin (um)
         n = np.asarray(self.tile_shape[1:])
-        parts = []
-        for i in sel:
+        out = []
+        for i in self.tiles_for_block(J0, J1):
             # tile coordinate of local output voxel j: j + off (as transform_sim)
             off = _snap((-self.t[i] - (self.origins[i] - Ox)) / self.spacing)
             jlo = np.maximum(0, np.ceil(-off)).astype(int)
@@ -378,8 +390,37 @@ class TranslationFuser:
             base = np.floor(jlo + off).astype(int)
             frac = (jlo + off) - base  # the same for every voxel of the axis
             cnt = jhi - jlo + 1
-            lo = base
-            hi = base + cnt + (frac > 0)
+            out.append((i, jlo, jhi, base, base + cnt + (frac > 0), frac))
+        return out
+
+    def _block_region(self, block_id):
+        n_ns = len(self.nsdims)
+        ns, b = tuple(block_id[:n_ns]), np.asarray(block_id[n_ns:], int)
+        J0 = b * self.chunk
+        J1 = np.minimum(J0 + self.chunk, self.out_shape)
+        c = int(ns[self.nsdims.index("c")]) if "c" in self.nsdims else 0
+        return ns, c, J0, J1
+
+    def cache_keys(self, block_id):
+        """Chunk-cache keys of the units block_id's reads touch (empty when
+        the cache is off or the tiles are not read from a zarr source)."""
+        from .base import _CACHE
+
+        if self.source is None or not _CACHE["max_bytes"]:
+            return []
+        _, c, J0, J1 = self._block_region(block_id)
+        raw = self.device_correction and self.backend == "cupy"
+        keys = []
+        for i, _, _, lo, hi, _ in self.tile_regions(J0, J1):
+            r = self._raw_reader(i) if raw else self._reader(i)
+            keys += r.cache_keys((c,) + tuple(lo), (c + 1,) + tuple(hi))
+        return keys
+
+    def _fuse_block(self, xp, c, J0, J1):
+        L = J1 - J0
+        Ox = self.out_origin + J0 * self.spacing  # block origin (um)
+        parts = []
+        for i, jlo, jhi, lo, hi, frac in self.tile_regions(J0, J1):
             if self.device_correction and xp is not np:
                 x = self.read(i, c, lo, hi, raw=True)
                 v = device_correct(x, xp, self.correction, self.factors[i], c, lo)
@@ -427,11 +468,7 @@ class TranslationFuser:
     def __call__(self, block_id):
         from . import _fusion_pool
 
-        n_ns = len(self.nsdims)
-        ns, b = tuple(block_id[:n_ns]), np.asarray(block_id[n_ns:], int)
-        J0 = b * self.chunk
-        J1 = np.minimum(J0 + self.chunk, self.out_shape)
-        c = int(ns[self.nsdims.index("c")]) if "c" in self.nsdims else 0
+        ns, c, J0, J1 = self._block_region(block_id)
         self.n_blocks += 1
         data = self.fuse_block(c, J0, J1)
         _fusion_pool._LAST["block"] = None
@@ -440,7 +477,7 @@ class TranslationFuser:
         region = tuple(slice(k, k + 1) for k in ns) + tuple(
             slice(int(a), int(z)) for a, z in zip(J0, J1)
         )
-        data = data.reshape((1,) * n_ns + data.shape)
+        data = data.reshape((1,) * len(ns) + data.shape)
         _fusion_pool._open(self.out_url)[region] = data
         _fusion_pool._LAST["block"] = (region, data)
         return None

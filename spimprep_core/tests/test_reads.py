@@ -226,3 +226,59 @@ def test_gains_same_as_per_pair_reads(run_dirs, make_cfg, monkeypatch):
     old = gains.estimate_gains(src, layout, aff, cfg)
     np.testing.assert_array_equal(new["log_gains"], old["log_gains"])
     assert new["qc"] == old["qc"]
+
+
+def test_cached_tile_reader_units(tmp_path):
+    """Reads through the chunk cache (requests spanning several cache units,
+    ints, small caches that evict while serving a request) give the stored
+    values; each unit is decoded once while the cache holds it."""
+    import zarr
+
+    from spimprep_core.stitching.base import (
+        CachedTileReader,
+        chunk_cache_stats,
+        set_chunk_cache,
+    )
+
+    rng = np.random.default_rng(0)
+    data = rng.integers(0, 4000, (2, 2, 40, 30, 20), dtype=np.uint16)
+    path = tmp_path / "raw.zarr"
+    arr = zarr.open_array(
+        str(path), mode="w", shape=data.shape, chunks=(1, 1, 4, 16, 20), dtype="u2"
+    )
+    arr[:] = data
+    reqs = [
+        (1, slice(3, 29), slice(5, 30), slice(2, 19)),
+        (0, 7, slice(None), slice(0, 20)),
+        (slice(0, 2), slice(0, 40), 17, slice(3, 4)),
+        (1, slice(0, 4), slice(0, 16), slice(None)),
+        (1, slice(4, 5)),
+    ]
+    for mb in (0, 64, 0.003):  # 0.003 MB: about two units
+        set_chunk_cache(mb)
+        r = CachedTileReader(path, 1, data.shape[1:], data.dtype, chunks=(1, 4, 16, 20))
+        for sl in reqs + reqs:
+            np.testing.assert_array_equal(r[sl], data[1][sl])
+        st = chunk_cache_stats()
+        if mb == 64:
+            # each of the 2 x 10 x 2 units decoded at most once
+            assert st["misses"] <= 40 and st["hits"] > 0
+    set_chunk_cache(0)
+
+
+def test_fusion_task_boxes_cover_grid_in_sweep_order():
+    from spimprep_core.stitching.mvstitcher import task_boxes
+
+    grid = (2, 5, 3)
+    for box, sweep in (((1, 1, 1), "y"), ((1, 2, 3), "x"), ((2, 4, 2), "y")):
+        boxes = task_boxes(grid, box, sweep)
+        cells = [k for b in boxes for k in b]
+        assert sorted(cells) == list(np.ndindex(*grid))  # each cell once
+        ax = "zyx".index(sweep)
+        for b in boxes:
+            assert len(b) <= int(np.prod(box))
+            # the sweep axis is outermost: non-decreasing along the box
+            assert [k[ax] for k in b] == sorted(k[ax] for k in b)
+    assert task_boxes((1, 2, 2), (1, 2, 2), "x") == [
+        [(0, 0, 0), (0, 1, 0), (0, 0, 1), (0, 1, 1)]
+    ]
