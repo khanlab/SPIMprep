@@ -356,8 +356,10 @@ class MultiviewStitcherBackend(StitchBackend):
         if cache_mb in (None, "auto"):
             # GPU fusion is bound by CPU-side reads (decode + gains) and gains
             # ~1.3x from the cache; numpy fusion is bound by resampling and
-            # loses from the extra memory (whole-brain slab benchmark, #80)
-            cache_mb = 1024 if backend == "cupy" else 0
+            # loses from the extra memory (whole-brain slab benchmark, #80).
+            # 2 GB holds the sweep front of a task box (auto task_groups): each
+            # input chunk is decoded ~1.14x, 1.49x with 1 GB (#116)
+            cache_mb = 2048 if backend == "cupy" else 0
         cache_mb = float(cache_mb)
         block_run = opts.get("block_run", "auto")
         if block_run in (None, "auto"):
