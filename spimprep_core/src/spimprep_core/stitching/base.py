@@ -14,6 +14,7 @@ A_i @ (origin_i + spacing * p), with A_i the (4, 4) registration affine
 from __future__ import annotations
 
 import abc
+import time
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -139,8 +140,12 @@ class CachedTileReader:
         return arr
 
     def _read(self, sl):
+        from .. import readstats
+
+        t0 = time.perf_counter()
         full = tuple(s_ if isinstance(s_, slice) else slice(s_, s_ + 1) for s_ in sl)
-        x = self._array()[(self.i,) + full]
+        arr = self._array()
+        x = arr[(self.i,) + full]
         f = None
         if self.factors is not None:
             f = self.factors[full[0]]
@@ -151,6 +156,14 @@ class CachedTileReader:
             x = self.correction.apply(x, full[0], full[2], full[3], factors=f)
         elif f is not None:
             x = _scale_block(x, f)
+        readstats.request(
+            (self.i,) + full,
+            arr.shape,
+            arr.chunks,
+            arr.dtype.itemsize,
+            x.nbytes,
+            time.perf_counter() - t0,
+        )
         return x[tuple(slice(None) if isinstance(s_, slice) else 0 for s_ in sl)]
 
     def __getitem__(self, sl):

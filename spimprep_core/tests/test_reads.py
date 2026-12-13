@@ -1,7 +1,58 @@
-"""Faster reads before registration: the background check's sampled reads,
-opening the source stacks in threads, registration pairs from bounding boxes."""
+"""Read accounting (readstats), the background check's sampled reads and the
+read benchmark."""
+
+import json
 
 import numpy as np
+
+from spimprep_core import parallel, readstats
+from spimprep_core.testing import write_stack
+
+
+def test_chunk_bytes_counts_touched_chunks():
+    shape, chunks = (2, 3, 100, 64, 64), (1, 1, 10, 32, 32)
+    # one plane of one tile/channel: one z chunk, 2 x 2 y/x chunks
+    assert readstats.chunk_bytes(
+        (0, 1, slice(5, 6), slice(None), slice(None)), shape, chunks, 2
+    ) == (10 * 64 * 64 * 2)
+    # every 20th plane touches 5 of the 10 z chunks; a short last chunk counts
+    # its real size
+    sel = (slice(0, 1), slice(0, 1), slice(0, 100, 20), slice(0, 8), slice(40, 41))
+    short = (2, 3, 100, 64, 56)  # x chunks of 32 and 24
+    assert readstats.chunk_bytes(sel, short, chunks, 2) == 5 * 10 * 32 * 24 * 2
+    assert readstats.chunk_bytes((0, 0, slice(3, 3)), shape, chunks, 2) == 0
+
+
+def _read_planes(path, n):
+    from spimprep_core.io.blaze_tif import BlazeTiff
+
+    return BlazeTiff(path).read(0, n).nbytes
+
+
+def test_readstats_counts_workers_and_steps(tmp_path, monkeypatch):
+    data = np.arange(6 * 20 * 30, dtype=np.uint16).reshape(6, 20, 30)
+    p = tmp_path / "x.ome.tif"
+    write_stack(p, data, '<OME><Image><Pixels SizeZ="6"/></Image></OME>')
+    d = tmp_path / "stats"
+    monkeypatch.setenv(readstats.ENV, str(d))
+    with readstats.step("a"):
+        # in this process
+        _read_planes(str(p), 2)
+        # in pool workers (they write their counts when they exit)
+        parallel.run_tasks(_read_planes, [(str(p), 3), (str(p), 4)], 2)
+    with readstats.step("b"):
+        _read_planes(str(p), 1)
+    stats = readstats.load(d)
+    plane = 20 * 30 * 2
+    assert stats["a"]["tiff_read"][0] == 3
+    # one read covers the planes and the IFDs between them
+    assert stats["a"]["tiff_read"][1] >= (2 + 3 + 4) * plane
+    assert stats["a"]["processes"] >= 2
+    assert stats["b"]["tiff_read"][:2] == [1, plane]
+    rows = readstats.summary_rows(stats)
+    assert {r["step"] for r in rows} == {"a", "b"}
+    assert readstats.main([str(d), "--json", str(tmp_path / "rows.json")]) == 0
+    assert json.loads((tmp_path / "rows.json").read_text())
 
 
 def test_sampled_tile_means_match_dask(run_dirs, make_cfg):
@@ -24,6 +75,39 @@ def test_sampled_tile_means_match_dask(run_dirs, make_cfg):
     info = {}
     inc = register.tiles_with_sample(got, info)
     assert len(inc) == len(got) and len(info["tile_means"]) == len(got)
+
+
+def test_read_bench_runs(synthetic, tmp_path):
+    from spimprep_core.profiling import read_bench
+
+    src, _ = synthetic
+    out = tmp_path / "rb.json"
+    rc = read_bench.main(
+        [
+            str(src),
+            "--out",
+            str(out),
+            "--seconds",
+            "0.2",
+            "--max-gb",
+            "0.001",
+            "--readers",
+            "1,2",
+        ]
+    )
+    assert rc == 0
+    rep = json.loads(out.read_text())
+    tests = {r["test"] for r in rep["results"]}
+    assert tests == {
+        "open",
+        "slab",
+        "scaling",
+        "random_plane",
+        "rows",
+        "strided",
+        "warm",
+    }
+    assert all(r.get("gb_s", 1) > 0 for r in rep["results"])
 
 
 def test_open_stacks_threads(synthetic):

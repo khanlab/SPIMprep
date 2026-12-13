@@ -17,10 +17,13 @@ profiles once (see Correction.profiles).
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+
+from . import readstats
 
 log = logging.getLogger("spimprep")
 
@@ -134,15 +137,25 @@ class TileArray:
         self.chunks = read_chunks(self.arr)
 
     def __getitem__(self, key):
+        t0 = time.perf_counter()
         corr = self.source.correction
-        if corr is None:
-            return self.arr[key]
         sl, ints = _as_slices(key, self.shape)
-        x = self.arr[sl]
-        if x.size:
-            x = corr.apply(x, sl[1], sl[3], sl[4])
-        if ints:
-            x = x.reshape([n for ax, n in enumerate(x.shape) if ax not in ints])
+        if corr is None:
+            x = self.arr[key]
+        else:
+            x = self.arr[sl]
+            if x.size:
+                x = corr.apply(x, sl[1], sl[3], sl[4])
+            if ints:
+                x = x.reshape([n for ax, n in enumerate(x.shape) if ax not in ints])
+        readstats.request(
+            sl,
+            self.shape,
+            self.arr.chunks,
+            self.dtype.itemsize,
+            x.nbytes,
+            time.perf_counter() - t0,
+        )
         return x
 
 

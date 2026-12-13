@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .. import events, parallel
+from .. import events, parallel, readstats
 from ..config import n_workers
 from ..layout import TileLayout
 from ..stitching import TileSet, get_backend
@@ -122,9 +122,10 @@ def register(work, cfg: dict) -> dict:
     src = tile_source(work, cfg)
     log.info("registering %s", src.describe())
 
-    scores = channel_scoring.score_channels(
-        src, layout, cfg, out_json=work / channel_scoring.CHANNEL_JSON
-    )
+    with readstats.step("register: channel scoring"):
+        scores = channel_scoring.score_channels(
+            src, layout, cfg, out_json=work / channel_scoring.CHANNEL_JSON
+        )
     reg_channel = int(scores["selected_index"])
 
     tiles = tileset(work, cfg, layout)
@@ -134,8 +135,9 @@ def register(work, cfg: dict) -> dict:
     min_tiles = int(rcfg.get("exclude_background_min_tiles", 8))
     background = {}
     if rcfg.get("exclude_background_tiles", True) and tiles.n_tiles >= min_tiles:
-        means = sampled_tile_means(src, reg_channel, n_workers(cfg))
-        include = tiles_with_sample(means, background)
+        with readstats.step("register: background check"):
+            means = sampled_tile_means(src, reg_channel, n_workers(cfg))
+            include = tiles_with_sample(means, background)
     else:
         include = [True] * tiles.n_tiles
     log.info(
@@ -148,7 +150,8 @@ def register(work, cfg: dict) -> dict:
     # one unit: the backend runs the pairwise registrations and the global
     # optimisation in one call
     events.progress(0, 1, "stage", stage="registration")
-    result = backend.register(tiles, reg_channel, include, rcfg)
+    with readstats.step("register: pairwise + global"):
+        result = backend.register(tiles, reg_channel, include, rcfg)
     events.progress(1, 1, "stage", stage="registration")
     save_affines(work / AFFINES_NPZ, result.affines)
     for i, A in enumerate(result.affines):
@@ -175,15 +178,16 @@ def register(work, cfg: dict) -> dict:
 
     gains_npz = work / tile_gains.GAINS_NPZ
     if cfg["intensity_normalization"].get("enabled", True):
-        tile_gains.estimate_gains(
-            src,
-            layout,
-            result.affines,
-            cfg,
-            selected_channel=reg_channel,
-            out_npz=gains_npz,
-            out_qc=work / tile_gains.GAINS_QC_JSON,
-        )
+        with readstats.step("register: tile gains"):
+            tile_gains.estimate_gains(
+                src,
+                layout,
+                result.affines,
+                cfg,
+                selected_channel=reg_channel,
+                out_npz=gains_npz,
+                out_qc=work / tile_gains.GAINS_QC_JSON,
+            )
     elif gains_npz.exists():
         gains_npz.unlink()
     return info
