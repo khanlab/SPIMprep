@@ -14,7 +14,7 @@ inferred layout against a few IFDs (including the last), and then read slabs of
 z-planes with a single large sequential ``pread`` per slab.  This is ~1000x
 faster to open, and slab reads stream at the full NFS bandwidth so they can be
 parallelised across files/slabs. Reads use ``os.preadv`` where available and
-seek + readinto on Windows.
+seek + readinto on Windows, on handles kept open per thread (``KEEP_OPEN``).
 
 If the layout is not regular (compressed, non-contiguous, variable stride),
 ``BlazeTiff`` transparently falls back to tifffile page reads.
@@ -24,34 +24,94 @@ from __future__ import annotations
 
 import os
 import re
+import threading
+from collections import OrderedDict
 
 import numpy as np
 import tifffile
 
+_PREADV = hasattr(os, "preadv")
+
+
+# Open file handles kept per thread (LRU), so a stack read slab by slab is
+# opened once rather than once per slab: opening costs a round trip on network
+# shares (more on SMB than NFS). 0 opens and closes the file for every read.
+KEEP_OPEN = 16
+
+_TLS = threading.local()
+
+
+def _handles() -> OrderedDict:
+    h = getattr(_TLS, "handles", None)
+    if h is None:
+        h = _TLS.handles = OrderedDict()
+    return h
+
+
+def _open(path: str):
+    """A handle of path: an fd (os.preadv platforms) or an unbuffered file."""
+    return os.open(path, os.O_RDONLY) if _PREADV else open(path, "rb", buffering=0)
+
+
+def _close(fh) -> None:
+    if isinstance(fh, int):
+        os.close(fh)
+    else:
+        fh.close()
+
+
+def _fill(fh, offset: int, mv: memoryview, path: str) -> None:
+    nbytes = len(mv)
+    pos = 0
+    if isinstance(fh, int):
+        while pos < nbytes:
+            got = os.preadv(fh, [mv[pos:]], offset + pos)
+            if got <= 0:
+                raise IOError(f"short read from {path}")
+            pos += got
+        return
+    fh.seek(offset)
+    while pos < nbytes:
+        got = fh.readinto(mv[pos:])
+        if not got:
+            raise IOError(f"short read from {path}")
+        pos += got
+
 
 def _read_exact(path: str, offset: int, mv: memoryview) -> None:
     """Fill mv with bytes of path from offset: os.preadv where available (Linux,
-    macOS; no seek, thread-safe), else seek + readinto (Windows)."""
-    nbytes = len(mv)
-    pos = 0
-    if hasattr(os, "preadv"):
-        fd = os.open(path, os.O_RDONLY)
+    macOS; no seek), else seek + readinto (Windows). Handles are kept open per
+    thread (KEEP_OPEN most recent files), so no locking is needed."""
+    if KEEP_OPEN <= 0:
+        fh = _open(path)
         try:
-            while pos < nbytes:
-                got = os.preadv(fd, [mv[pos:]], offset + pos)
-                if got <= 0:
-                    raise IOError(f"short read from {path}")
-                pos += got
+            _fill(fh, offset, mv, path)
         finally:
-            os.close(fd)
-        return
-    with open(path, "rb", buffering=0) as fh:
-        fh.seek(offset)
-        while pos < nbytes:
-            got = fh.readinto(mv[pos:])
-            if not got:
-                raise IOError(f"short read from {path}")
-            pos += got
+            _close(fh)
+    else:
+        handles = _handles()
+        fh = handles.get(path)
+        if fh is None:
+            fh = handles[path] = _open(path)
+            while len(handles) > KEEP_OPEN:
+                _close(handles.popitem(last=False)[1])
+        else:
+            handles.move_to_end(path)
+        try:
+            _fill(fh, offset, mv, path)
+        except OSError:
+            # e.g. a stale handle: drop it and retry once with a fresh one
+            handles.pop(path, None)
+            _close(fh)
+            fh = handles[path] = _open(path)
+            _fill(fh, offset, mv, path)
+
+
+def close_handles() -> None:
+    """Close this thread's kept handles."""
+    handles = _handles()
+    while handles:
+        _close(handles.popitem()[1])
 
 
 def _ome_size_z(description: str | None) -> int | None:

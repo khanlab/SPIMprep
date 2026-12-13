@@ -150,6 +150,56 @@ def pair_metrics(reg_out, graph_before_filter, sel) -> list:
     return pairs
 
 
+def candidate_pairs(msims, transform_key, overlap_tolerance=None) -> list:
+    """The view pairs multiview-stitcher's adjacency graph would test for
+    overlap (every view within the largest view diameter, in the same order),
+    minus those whose world bounding boxes don't intersect: those can't overlap,
+    so the graph built from this list is the same, edge order included.
+
+    Without it, multiview-stitcher computes an exact polytope intersection
+    (a linear program and a Qhull call, as one dask task) for every candidate:
+    long z-stacks are ~8 mm across, so that is nearly all pairs (~23k for 152
+    tiles, ~2 min) for ~470 that overlap."""
+    from multiview_stitcher import msi_utils, mv_graph
+    from multiview_stitcher import spatial_image_utils as si_utils
+    from scipy.spatial import cKDTree
+
+    sims = [msi_utils.get_sim_from_msim(m) for m in msims]
+    sdims = si_utils.get_spatial_dims_from_sim(sims[0])
+    nsdims = si_utils.get_nonspatial_dims_from_sim(sims[0])
+    if len(nsdims):
+        sims = [
+            si_utils.sim_sel_coords(sim, {d: sim.coords[d][0] for d in nsdims})
+            for sim in sims
+        ]
+    props = [
+        si_utils.get_stack_properties_from_sim(sim, transform_key=transform_key)
+        for sim in sims
+    ]
+    if overlap_tolerance is not None:
+        props = [si_utils.extend_stack_props(sp, overlap_tolerance) for sp in props]
+    centers = np.array(
+        [si_utils.get_center_of_sim(sim, transform_key=transform_key) for sim in sims]
+    )
+    diameter = max(
+        np.linalg.norm([sp["shape"][d] * sp["spacing"][d] for d in sdims])
+        for sp in props
+    )
+    verts = [mv_graph.get_vertices_from_stack_props(sp) for sp in props]
+    lo = np.array([v.min(0) for v in verts])
+    hi = np.array([v.max(0) for v in verts])
+    tree = cKDTree(centers)
+    pairs = []
+    for i in range(len(msims)):
+        for j in tree.query_ball_point(centers[i], diameter + 1):
+            if i == j:
+                continue
+            if np.any(lo[i] > hi[j]) or np.any(lo[j] > hi[i]):
+                continue  # boxes apart: no overlap
+            pairs.append((i, j))
+    return pairs
+
+
 class MultiviewStitcherBackend(StitchBackend):
     name = "multiview-stitcher"
 
@@ -191,6 +241,18 @@ class MultiviewStitcherBackend(StitchBackend):
             return filter_edges(g, *a, **kw)
 
         mv_graph.filter_edges = _recording_filter
+        if reg_opts.get("pairs") is None:
+            ts = time.time()
+            reg_opts["pairs"] = candidate_pairs(
+                [msims[i] for i in sel],
+                METADATA_KEY,
+                reg_opts.get("overlap_tolerance"),
+            )
+            log.info(
+                "%d candidate pairs (bounding boxes intersect) in %.1fs",
+                len(reg_opts["pairs"]),
+                time.time() - ts,
+            )
         try:
             with dask.config.set(scheduler="threads"):
                 out = registration.register(
