@@ -164,7 +164,8 @@ class TileArray:
         chunk shared by several keys (e.g. one tile's overlaps with each of its
         neighbours) is decoded once instead of once per key. Keys are indexed as
         in __getitem__ (ints / slices with step >= 1) and must be on one tile.
-        Every chunk of the box is read: best when the keys cover most of it."""
+        Reads the box's chunks between the first and last plane needed in each
+        z block: best when the keys cover most of the box in y/x."""
         t0 = time.perf_counter()
         norm = [_as_slices(k, self.shape) for k in keys]
         rng = [[s.indices(n) for s, n in zip(sl, self.shape)] for sl, _ in norm]
@@ -181,28 +182,33 @@ class TileArray:
             box_yx = (slice(lo[3], hi[3]), slice(lo[4], hi[4]))
             for zc in range((lo[2] // cz) * cz, hi[2], zb):
                 z0, z1 = max(zc, lo[2]), min(zc + zb, hi[2])
-                sel = box_c + (slice(z0, z1),) + box_yx
-                block = None
+                todo = []  # (key, output planes q0:q1) with planes in [z0, z1)
                 for k in live:
-                    (ca, cb, cs), (za, zz, zs), (ya, yb, ys), (xa, xb, xs) = rng[k][1:]
-                    n_z = len(range(za, zz, zs))
-                    q0 = max(0, -(-(z0 - za) // zs))  # key k's planes in [z0, z1)
-                    q1 = min(n_z, -(-(z1 - za) // zs))
-                    if q1 <= q0:
-                        continue
-                    if block is None:
-                        block = self.arr[sel]
-                        readstats.add(
-                            "chunk_decoded",
-                            readstats.chunk_bytes(
-                                sel, self.shape, self.arr.chunks, self.dtype.itemsize
-                            ),
-                        )
-                    zr = slice(za + q0 * zs - z0, za + (q1 - 1) * zs - z0 + 1, zs)
+                    za, zz, zs = rng[k][2]
+                    q0 = max(0, -(-(z0 - za) // zs))
+                    q1 = min(len(range(za, zz, zs)), -(-(z1 - za) // zs))
+                    if q1 > q0:
+                        todo.append((k, q0, q1))
+                if not todo:
+                    continue
+                # only the chunks from the first to the last plane needed
+                p0 = min(rng[k][2][0] + q0 * rng[k][2][2] for k, q0, _ in todo)
+                p1 = max(rng[k][2][0] + (q1 - 1) * rng[k][2][2] for k, _, q1 in todo)
+                z0, z1 = max(z0, (p0 // cz) * cz), p1 + 1
+                sel = box_c + (slice(z0, z1),) + box_yx
+                block = self.arr[sel]
+                readstats.add(
+                    "chunk_decoded",
+                    readstats.chunk_bytes(
+                        sel, self.shape, self.arr.chunks, self.dtype.itemsize
+                    ),
+                )
+                for k, q0, q1 in todo:
+                    (ca, cb, cs), (za, _, zs), (ya, yb, ys), (xa, xb, xs) = rng[k][1:]
                     raw[k][:, :, q0:q1] = block[
                         :,
                         slice(ca - lo[1], cb - lo[1], cs),
-                        zr,
+                        slice(za + q0 * zs - z0, za + (q1 - 1) * zs - z0 + 1, zs),
                         slice(ya - lo[3], yb - lo[3], ys),
                         slice(xa - lo[4], xb - lo[4], xs),
                     ]

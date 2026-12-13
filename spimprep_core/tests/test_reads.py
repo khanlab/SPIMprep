@@ -178,6 +178,7 @@ def test_read_many_matches_getitem(run_dirs, make_cfg):
         (1, slice(None), slice(0, n_z, 2), slice(3, 40, 1), slice(0, n_x, 3)),
         (1, slice(None), slice(5, n_z + 7, 8), slice(n_y - 20, n_y), slice(1, 9, 4)),
         (1, 0, slice(9, 10), slice(None, None, 5), 7),
+        (1, slice(None), slice(3, n_z, 20), slice(0, 16, 2), slice(0, n_x, 7)),
         (1, slice(1, 2), slice(30, 30), slice(None), slice(None)),  # empty
     ]
     for _ in range(6):
