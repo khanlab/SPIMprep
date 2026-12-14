@@ -60,14 +60,19 @@ def _init_load(zarr_path, channel, prefactor):
     _W.update(path=zarr_path, channel=channel, prefactor=prefactor, arr=None)
 
 
-def _load_plane(t: int, z: int) -> np.ndarray:
+def reduce_plane(plane, prefactor: int) -> np.ndarray:
+    """A sampled plane as fitted: float32, block-averaged by prefactor (NaN
+    padding at the edges)."""
     from skimage.measure import block_reduce
 
+    im = np.asarray(plane).astype(np.float32)
+    return block_reduce(im, (prefactor, prefactor), np.nanmean, cval=np.nan)
+
+
+def _load_plane(t: int, z: int) -> np.ndarray:
     if _W["arr"] is None:
         _W["arr"] = zarr.open_array(_W["path"], mode="r")
-    im = _W["arr"][t, _W["channel"], z].astype(np.float32)
-    f = _W["prefactor"]
-    return block_reduce(im, (f, f), np.nanmean, cval=np.nan)
+    return reduce_plane(_W["arr"][t, _W["channel"], z], _W["prefactor"])
 
 
 @contextlib.contextmanager
@@ -92,6 +97,17 @@ def _gpu_lock(active: bool):
             fcntl.flock(fp, fcntl.LOCK_UN)
 
 
+def sample_index(n_tiles: int, n_z: int, max_n: int) -> list:
+    """The (tile, z) planes sampled for the fit (the same for every channel):
+    all of them, or max_n chosen at random (seed 0), in (tile, z) order."""
+    rng = np.random.default_rng(0)
+    idx = [(t, z) for t in range(n_tiles) for z in range(n_z)]
+    if len(idx) > max_n:
+        sel = rng.choice(len(idx), size=max_n, replace=False)
+        idx = [idx[i] for i in sorted(sel)]
+    return idx
+
+
 def sample_channel(zarr_path, channel: int, cfg: dict) -> np.ndarray:
     """Random sample of block-averaged z-planes of one channel (over all tiles)."""
     fcfg = cfg["flatfield"]
@@ -99,11 +115,7 @@ def sample_channel(zarr_path, channel: int, cfg: dict) -> np.ndarray:
     n_tiles, _, n_z, _, _ = arr.shape
     max_n = int(fcfg.get("max_n_images", 5000))
     prefactor = int(fcfg.get("downsample", 4))
-    rng = np.random.default_rng(0)
-    idx = [(t, z) for t in range(n_tiles) for z in range(n_z)]
-    if len(idx) > max_n:
-        sel = rng.choice(len(idx), size=max_n, replace=False)
-        idx = [idx[i] for i in sorted(sel)]
+    idx = sample_index(n_tiles, n_z, max_n)
     t0 = time.time()
     images = np.stack(
         parallel.run_tasks(
@@ -175,12 +187,13 @@ def fit_basic(sample_path, out_dir, device: str, opts: dict) -> dict:
     }
 
 
-def fit(work, cfg: dict) -> list:
+def fit(work, cfg: dict, samples=None) -> list:
     """Fit one BaSiC model per channel; returns the fit infos.
 
-    Planes are sampled here (process pool); the fits run one after another in
-    a separate spawned process when they might use CUDA, so this process never
-    initialises it.
+    Planes are sampled here (process pool), or come from samples(channel) (the
+    planes of sample_index, reduced with reduce_plane, e.g. read during the
+    import); the fits run one after another in a separate spawned process when
+    they might use CUDA, so this process never initialises it.
     """
     work = Path(work)
     fcfg = cfg["flatfield"]
@@ -193,7 +206,7 @@ def fit(work, cfg: dict) -> list:
     n_chans = int(arr.shape[1])
     events.progress(0, n_chans, "channels", stage="sample")
     for c in range(n_chans):
-        images = sample_channel(raw, c, cfg)
+        images = sample_channel(raw, c, cfg) if samples is None else samples(c)
         out_dir = model_dir(work, c)
         out_dir.mkdir(parents=True, exist_ok=True)
         sample_path = out_dir / "_sample.npy"

@@ -79,6 +79,11 @@ def timed_step(work, name: str):
     start = time.strftime("%Y-%m-%dT%H:%M:%S")
     with readstats.step(name):
         yield
+    record_timing(work, name, time.time() - t0, start)
+
+
+def record_timing(work, name: str, seconds: float, started: str, **extra) -> None:
+    """One entry of WORK/qc/timings.json (see timed_step)."""
     path = Path(work) / TIMINGS_JSON
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -86,9 +91,10 @@ def timed_step(work, name: str):
     except ValueError:
         steps = {}
     steps[name] = dict(
-        seconds=round(time.time() - t0, 1),
-        started=start,
+        seconds=round(seconds, 1),
+        started=started,
         peak_rss_mb=_peak_rss_mb(),
+        **extra,
     )
     path.write_text(json.dumps(steps, indent=1))
 
@@ -109,6 +115,35 @@ def run_import(src_dir, work, cfg: dict):
     files = [f for t in layout.tiles for f in t.files]
     provenance.update(work, inputs=provenance.input_listing(layout.source_dir, files))
     return layout
+
+
+def run_import_overlapped(src_dir, work, cfg: dict):
+    """Import with the flatfield fit and most of registration alongside
+    (import.overlap, see steps.overlap); returns (layout, Overlap), the Overlap
+    to pass to run_register. Records the import and the flatfield fit (which
+    ran during the import) as steps."""
+    from .steps import overlap
+
+    _prepare(cfg, work)
+    provenance.save(work, {"created": provenance.now()})
+    with events.step("import"), provenance.step(work, "import", cfg), timed_step(
+        work, "import"
+    ):
+        layout, pre = overlap.import_overlapped(src_dir, work, cfg)
+    files = [f for t in layout.tiles for f in t.files]
+    provenance.update(work, inputs=provenance.input_listing(layout.source_dir, files))
+    fit_s = pre.stats.get("flatfield_fit_s")
+    if fit_s is not None:
+        started = provenance.now()
+        provenance.record_step(work, "flatfield_fit", cfg, started, fit_s)
+        record_timing(
+            work,
+            "flatfield fit",
+            fit_s,
+            time.strftime("%Y-%m-%dT%H:%M:%S"),
+            during_import=True,
+        )
+    return layout, pre
 
 
 def run_flatfield(work, cfg: dict, fit: bool = True, apply: bool = True):
@@ -135,12 +170,13 @@ def _run_flatfield(work, cfg: dict, fit: bool, apply: bool):
             flatfield_step.apply(work, cfg)  # logs that it is applied on read
 
 
-def run_register(work, cfg: dict):
+def run_register(work, cfg: dict, pre=None):
+    """pre: results computed during the import (run_import_overlapped)."""
     _prepare(cfg, work)
     with events.step("register"), provenance.step(work, "register", cfg), timed_step(
         work, "register"
     ):
-        return register_step(work, cfg)
+        return register_step(work, cfg, pre=pre)
 
 
 FORMATS = ("ome_zarr", "imaris")
@@ -349,12 +385,32 @@ def run_all(
     t0 = time.time()
     timings = {}
     (work / TIMINGS_JSON).unlink(missing_ok=True)  # a fresh run
-    steps = [
-        ("import", lambda: run_import(src_dir, work, cfg)),
-        ("flatfield", lambda: run_flatfield(work, cfg)),
-        ("register", lambda: run_register(work, cfg)),
-        ("fuse", lambda: run_fuse(work, out_path, cfg, formats)),
-    ]
+    from .steps import overlap
+
+    overlapped = overlap.enabled(cfg)
+    if overlapped:
+        ok, why = overlap.supported(cfg)
+        if not ok:
+            log.warning("import.overlap is off: %s", why)
+            overlapped = False
+    state = {}
+    if overlapped:
+        steps = [
+            (
+                "import",
+                lambda: state.update(pre=run_import_overlapped(src_dir, work, cfg)[1]),
+            ),
+            # the models are fitted during the import (apply: on read)
+            ("flatfield", lambda: run_flatfield(work, cfg, fit=False)),
+            ("register", lambda: run_register(work, cfg, pre=state["pre"])),
+        ]
+    else:
+        steps = [
+            ("import", lambda: run_import(src_dir, work, cfg)),
+            ("flatfield", lambda: run_flatfield(work, cfg)),
+            ("register", lambda: run_register(work, cfg)),
+        ]
+    steps.append(("fuse", lambda: run_fuse(work, out_path, cfg, formats)))
     qcfg = cfg.get("qc") or {}
     if qcfg.get("enabled", True):
         report = default_report_path(out_path) if qcfg.get("report", True) else False

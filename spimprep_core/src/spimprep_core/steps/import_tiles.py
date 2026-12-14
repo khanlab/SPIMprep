@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -117,8 +118,37 @@ def open_stacks(paths: dict, n_threads: int = 32) -> dict:
     return dict(zip(keys, stacks))
 
 
-def import_tiles(src_dir, work, cfg: dict) -> TileLayout:
-    """Read the tile layout, then import all tiles into WORK/raw.zarr."""
+@dataclass
+class ImportPlan:
+    """An import ready to run: layout, opened source stacks, the created
+    raw.zarr and the pool initializer arguments of _import_slab."""
+
+    layout: TileLayout
+    readers: dict
+    out_path: str
+    shard: tuple
+    z_slab: int
+    rescale: float
+
+    @property
+    def initargs(self) -> tuple:
+        return (self.readers, self.out_path, self.rescale, self.z_slab, self.shard[0])
+
+    def tasks(self, order: str = "z") -> list:
+        """(tile, channel, z0) per shard row of planes. order "z": shard rows
+        outermost, so reads are spread over all files; "tile": tile by tile
+        (all channels and rows of a tile before the next), so tiles finish one
+        after another."""
+        nz = self.layout.shape_zyx[0]
+        n_t, n_c = self.layout.n_tiles, self.layout.n_channels
+        zs = range(0, nz, self.shard[0])
+        if order == "tile":
+            return [(t, c, z0) for t in range(n_t) for z0 in zs for c in range(n_c)]
+        return [(t, c, z0) for z0 in zs for t in range(n_t) for c in range(n_c)]
+
+
+def plan_import(src_dir, work, cfg: dict) -> ImportPlan:
+    """Read the tile layout, open the source stacks and create WORK/raw.zarr."""
     icfg = cfg["import"]
     if icfg.get("format", "blaze") != "blaze":
         raise NotImplementedError(f"import format {icfg['format']!r}")
@@ -169,34 +199,46 @@ def import_tiles(src_dir, work, cfg: dict) -> TileLayout:
         shards=(1, 1) + shard,
     )
     log.info("raw.zarr shards %s, chunks %s (zyx)", list(shard), list(chunk))
-    z_slab = int(icfg.get("z_slab", 32))
-    tasks = [
-        (t, c, z0)
-        for z0 in range(0, nz, shard[0])
-        for t in range(layout.n_tiles)
-        for c in range(layout.n_channels)
-    ]
+    return ImportPlan(
+        layout=layout,
+        readers=readers,
+        out_path=out_path,
+        shard=shard,
+        z_slab=int(icfg.get("z_slab", 32)),
+        rescale=float(icfg.get("intensity_rescaling", 1.0)),
+    )
+
+
+def finish_import(work, layout: TileLayout, tasks, results, seconds: float) -> dict:
+    """Log the import rate, save layout.json and qc/import.json."""
+    work = Path(work)
+    total = sum(r[0] for r in results) / 1e9
+    log.info(
+        "imported %.2f GB in %.1fs (%.2f GB/s)",
+        total,
+        seconds,
+        total / max(seconds, 1e-9),
+    )
+    layout.save(work)
+    qc = dict(tile_stats(layout, tasks, results), seconds=round(seconds, 1), gb=total)
+    (work / "qc").mkdir(exist_ok=True)
+    (work / IMPORT_QC_JSON).write_text(json.dumps(qc, indent=1))
+    return qc
+
+
+def import_tiles(src_dir, work, cfg: dict) -> TileLayout:
+    """Read the tile layout, then import all tiles into WORK/raw.zarr."""
+    plan = plan_import(src_dir, work, cfg)
+    tasks = plan.tasks("z")
     t0 = time.time()
     results = parallel.run_tasks(
         _import_slab,
         tasks,
         n_workers(cfg),
         initializer=_init_worker,
-        initargs=(
-            readers,
-            out_path,
-            float(icfg.get("intensity_rescaling", 1.0)),
-            z_slab,
-            shard[0],
-        ),
+        initargs=plan.initargs,
         label="import",
         unit="tile slabs",
     )
-    dt = time.time() - t0
-    total = sum(r[0] for r in results) / 1e9
-    log.info("imported %.2f GB in %.1fs (%.2f GB/s)", total, dt, total / max(dt, 1e-9))
-    layout.save(work)
-    qc = dict(tile_stats(layout, tasks, results), seconds=round(dt, 1), gb=total)
-    (work / "qc").mkdir(exist_ok=True)
-    (work / IMPORT_QC_JSON).write_text(json.dumps(qc, indent=1))
-    return layout
+    finish_import(work, plan.layout, tasks, results, time.time() - t0)
+    return plan.layout

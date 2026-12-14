@@ -201,11 +201,162 @@ def candidate_pairs(msims, transform_key, overlap_tolerance=None) -> list:
     return pairs
 
 
+_NOT_MVS_OPTS = (
+    "backend",
+    "exclude_background_tiles",
+    "exclude_background_min_tiles",
+    "quality_threshold",
+    "n_parallel_pairwise_regs",
+)
+
+
+def registration_options(opts: dict) -> dict:
+    """The registration section's options that go to registration.register."""
+    reg_opts = {k: v for k, v in opts.items() if k not in _NOT_MVS_OPTS}
+    if "registration_binning" in reg_opts:
+        reg_opts["registration_binning"] = {
+            k: int(v) for k, v in reg_opts["registration_binning"].items()
+        }
+    return reg_opts
+
+
+def _pairwise_kwargs(reg_opts: dict) -> dict:
+    """The keyword arguments registration.register passes on to each pairwise
+    registration (compute_pairwise_registrations), for 3D tiles with a channel
+    axis, given the options register() is called with."""
+    from multiview_stitcher import registration
+
+    return dict(
+        transform_key=METADATA_KEY,
+        points_key=reg_opts.get("points_key", "beads"),
+        prefilter_markers=reg_opts.get("prefilter_markers", False),
+        registration_binning=reg_opts.get("registration_binning"),
+        reg_res_level=reg_opts.get("reg_res_level"),
+        overlap_tolerance=reg_opts.get("overlap_tolerance", 0.0),
+        pairwise_reg_func=reg_opts.get(
+            "pairwise_reg_func", registration.phase_correlation_registration
+        ),
+        pairwise_reg_func_kwargs=reg_opts.get("pairwise_reg_func_kwargs") or {},
+    )
+
+
+def _compute_pairs(msims_reg, edges, kwargs, n_parallel) -> list:
+    """compute_pairwise_registrations' default path for the given edges:
+    one result dict (transform, quality, bbox) per edge."""
+    import dask
+    from multiview_stitcher import registration
+
+    xds = [
+        registration.register_pair_of_msims_over_time(
+            msims_reg[a], msims_reg[b], **kwargs
+        )
+        for a, b in edges
+    ]
+    n = max(1, int(n_parallel or len(xds) or 1))
+    out = []
+    with dask.config.set(scheduler="threads"):
+        for i in range(0, len(xds), n):
+            out += dask.compute(xds[i : i + n])[0]
+    return out
+
+
+class PairwisePrecompute:
+    """Pairwise registrations computed before registration (while the tiles are
+    imported, see steps.overlap), for MultiviewStitcherBackend.register.
+
+    The candidate edges are those of the pruned adjacency graph over all tiles:
+    registration.register builds that graph over the included tiles, and since
+    the overlap test and the axis-aligned pruning look at one pair at a time,
+    its edges are a subset. Each edge is registered as registration.register
+    would (register_pair_of_msims_over_time with the same arguments), so the
+    results are the same; edges not computed here are computed then."""
+
+    def __init__(self, tiles, reg_channel: int, opts: dict):
+        from multiview_stitcher import msi_utils, mv_graph
+
+        self.reg_opts = registration_options(opts)
+        self.kwargs = _pairwise_kwargs(self.reg_opts)
+        self.n_parallel = int(opts.get("n_parallel_pairwise_regs", 64))
+        msims = [
+            msi_utils.get_msim_from_sim(_sim(tiles, i)) for i in range(tiles.n_tiles)
+        ]
+        name = list(tiles.channels)[int(reg_channel)]
+        self.msims_reg = [
+            msi_utils.multiscale_sel_coords(m, {"c": name}) for m in msims
+        ]
+        pairs = self.reg_opts.get("pairs")
+        if pairs is None:
+            pairs = candidate_pairs(
+                msims, METADATA_KEY, self.reg_opts.get("overlap_tolerance")
+            )
+        g = mv_graph.build_view_adjacency_graph_from_msims(
+            self.msims_reg,
+            transform_key=METADATA_KEY,
+            pairs=pairs,
+            overlap_tolerance=self.reg_opts.get("overlap_tolerance", 0.0),
+        )
+        g = mv_graph.prune_view_adjacency_graph(
+            g,
+            method="keep_axis_aligned",
+            pruning_method_kwargs=self.reg_opts.get("pre_reg_pruning_method_kwargs")
+            or {},
+        )
+        self.edges = sorted(tuple(sorted(e)) for e in g.edges)
+        self.results: dict = {}  # (i, j) tile indices, i < j -> result
+        self.seconds = 0.0
+
+    def ready(self, done) -> list:
+        """Edges not computed yet whose two tiles are in done."""
+        return [
+            e
+            for e in self.edges
+            if e not in self.results and e[0] in done and e[1] in done
+        ]
+
+    def compute(self, edges) -> None:
+        t0 = time.time()
+        res = _compute_pairs(self.msims_reg, edges, self.kwargs, self.n_parallel)
+        self.results.update(zip(edges, res))
+        self.seconds += time.time() - t0
+
+    def executor(self, sel: list, stats: dict):
+        """pairwise_executor for registration.register over the tiles sel."""
+
+        def run(msims_reg, edges, register_kwargs):
+            if register_kwargs != self.kwargs:
+                log.warning(
+                    "pairwise registration arguments differ from the precomputed "
+                    "ones; computing all %d pairs again",
+                    len(edges),
+                )
+                stats.update(precomputed=0, computed=len(edges))
+                return _compute_pairs(
+                    msims_reg, edges, register_kwargs, self.n_parallel
+                )
+            keys = [tuple(sorted((sel[a], sel[b]))) for a, b in edges]
+            todo = [k for k, e in zip(keys, edges) if k not in self.results]
+            todo_edges = [e for k, e in zip(keys, edges) if k not in self.results]
+            stats.update(precomputed=len(edges) - len(todo), computed=len(todo))
+            if todo:
+                log.info("%d pairs were not registered yet", len(todo))
+                res = _compute_pairs(
+                    msims_reg, todo_edges, register_kwargs, self.n_parallel
+                )
+                self.results.update(zip(todo, res))
+            return [self.results[k] for k in keys]
+
+        return run
+
+
 class MultiviewStitcherBackend(StitchBackend):
     name = "multiview-stitcher"
 
     # ------------------------------------------------------------------
-    def register(self, tiles, reg_channel, include, opts) -> RegistrationResult:
+    def register(
+        self, tiles, reg_channel, include, opts, pairwise=None
+    ) -> RegistrationResult:
+        """pairwise: a PairwisePrecompute for these tiles and reg_channel (its
+        results are used; the remaining pairs are computed here)."""
         import dask
         from multiview_stitcher import msi_utils, registration
 
@@ -213,22 +364,10 @@ class MultiviewStitcherBackend(StitchBackend):
             msi_utils.get_msim_from_sim(_sim(tiles, i)) for i in range(tiles.n_tiles)
         ]
         sel = [i for i in range(tiles.n_tiles) if include[i]]
-        reg_opts = {
-            k: v
-            for k, v in opts.items()
-            if k
-            not in (
-                "backend",
-                "exclude_background_tiles",
-                "exclude_background_min_tiles",
-                "quality_threshold",
-                "n_parallel_pairwise_regs",
-            )
-        }
-        if "registration_binning" in reg_opts:
-            reg_opts["registration_binning"] = {
-                k: int(v) for k, v in reg_opts["registration_binning"].items()
-            }
+        reg_opts = registration_options(opts)
+        pre_stats: dict = {}
+        if pairwise is not None:
+            reg_opts["pairwise_executor"] = pairwise.executor(sel, pre_stats)
         t0 = time.time()
         # record every pairwise result before the quality filter drops some
         # (multiview-stitcher only returns the kept edges)
@@ -289,6 +428,10 @@ class MultiviewStitcherBackend(StitchBackend):
             ]
         )
         info = {"seconds": round(time.time() - t0, 1), "n_registered": len(sel)}
+        if pairwise is not None:
+            info["pairwise_precomputed"] = dict(
+                pre_stats, seconds_before=round(pairwise.seconds, 1)
+            )
         try:
             info["pairs"] = pair_metrics(out, seen.get("graph"), sel)
         except Exception as e:  # noqa: BLE001 (metrics are QC only)

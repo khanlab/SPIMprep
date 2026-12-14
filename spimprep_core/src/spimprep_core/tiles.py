@@ -261,6 +261,56 @@ class TileSource:
         return f"{self.path} (flatfield applied on read)"
 
 
+class PlaneArray:
+    """Like TileArray, but reading whole (tile, z) planes from a plane store
+    (zarr (k, c, y, x), plane k = index[k]) instead of the tile zarr, with the
+    same correction: the same values for the planes it holds. For reads that
+    need only a few planes before the tiles are imported (e.g. channel scoring
+    from planes read up front, see steps.overlap)."""
+
+    def __init__(self, source: "PlaneSource"):
+        import zarr
+
+        self.source = source
+        self.shape = tuple(int(n) for n in source.shape)
+        self.store = zarr.open_array(str(source.planes), mode="r")
+        self.dtype = self.store.dtype
+        self.ndim = len(self.shape)
+        self.chunks = (1, self.shape[1], 1) + self.shape[3:]
+        self._k = {tuple(tz): k for k, tz in enumerate(source.index)}
+
+    def __getitem__(self, key):
+        corr = self.source.correction
+        sl, ints = _as_slices(key, self.shape)
+        rng = [range(*s.indices(n)) for s, n in zip(sl, self.shape)]
+        x = np.empty([len(r) for r in rng], self.dtype)
+        for a, t in enumerate(rng[0]):
+            for b, z in enumerate(rng[2]):
+                k = self._k.get((t, z))
+                if k is None:
+                    raise KeyError(f"plane (tile {t}, z {z}) is not in the store")
+                x[a, :, b] = self.store[k][sl[1], sl[3], sl[4]]
+        if corr is not None and x.size:
+            x = corr.apply(x, sl[1], sl[3], sl[4])
+        if ints:
+            x = x.reshape([n for ax, n in enumerate(x.shape) if ax not in ints])
+        return x
+
+
+@dataclass(frozen=True)
+class PlaneSource(TileSource):
+    """A TileSource whose reads come from a plane store (see PlaneArray):
+    planes is the store's path, index its (tile, z) per plane, shape the
+    tiles' shape (tile, c, z, y, x)."""
+
+    planes: str = ""
+    index: tuple = ()
+    shape: tuple = ()
+
+    def open(self) -> PlaneArray:
+        return PlaneArray(self)
+
+
 def as_tile_source(src) -> TileSource:
     """A TileSource, or a zarr path (read as stored)."""
     return src if isinstance(src, TileSource) else TileSource(str(src))
