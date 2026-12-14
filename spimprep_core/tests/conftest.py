@@ -46,6 +46,8 @@ def small_cfg(**overrides):
     o = {
         "workers": min(4, os.cpu_count() or 1),
         "import.intensity_rescaling": 1.0,
+        # explicit, so results don't depend on where the temp dir lives
+        "import.overlap": False,
         "import.channels": ["Abeta", "PI"],
         "flatfield.max_n_images": 200,
         "registration.registration_binning": {"z": 1, "y": 1, "x": 1},

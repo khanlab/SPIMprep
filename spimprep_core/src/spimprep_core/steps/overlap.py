@@ -31,8 +31,10 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import queue
 import shutil
+import sys
 import threading
 import time
 from concurrent.futures import as_completed
@@ -57,8 +59,126 @@ PREFETCH_ZARR = "prefetch.zarr"
 OVERLAP_JSON = "qc/overlap.json"
 
 
-def enabled(cfg: dict) -> bool:
-    return bool((cfg.get("import") or {}).get("overlap", False))
+# filesystem types (Linux /proc/mounts, macOS mount) of network or cluster
+# storage, where the import waits on reads
+NETWORK_FS = {
+    "nfs",
+    "nfs4",
+    "cifs",
+    "smb",
+    "smb3",
+    "smbfs",
+    "ncpfs",
+    "afs",
+    "ceph",
+    "glusterfs",
+    "lustre",
+    "gpfs",
+    "beegfs",
+    "webdav",
+    "davfs",
+    "fuse.sshfs",
+    "fuse.rclone",
+    "fuse.s3fs",
+    "fuse.davfs2",
+    "fuse.glusterfs",
+    "fuse.cephfs",
+}
+
+
+def _mount_fstype(path: str, mounts) -> str | None:
+    """Filesystem type of the mount holding path, from (mount point, type)
+    pairs (the longest mount point that contains path)."""
+    best, fstype = -1, None
+    for point, typ in mounts:
+        p = point.rstrip("/") or "/"
+        if path == p or path.startswith(p.rstrip("/") + "/") or p == "/":
+            if len(p) >= best:  # a later mount on the same point shadows
+                best, fstype = len(p), typ
+    return fstype
+
+
+def _linux_mounts(text: str) -> list:
+    out = []
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) >= 3:
+            # mount points escape spaces etc. as octal (\040)
+            point = parts[1].encode().decode("unicode_escape")
+            out.append((point, parts[2]))
+    return out
+
+
+def _macos_mounts(text: str) -> list:
+    """`mount` output: "dev on /point (type, options...)"."""
+    out = []
+    for line in text.splitlines():
+        if " on " in line and " (" in line:
+            point = line.split(" on ", 1)[1].rsplit(" (", 1)[0]
+            typ = line.rsplit(" (", 1)[1].split(",")[0].rstrip(")").strip()
+            out.append((point, typ))
+    return out
+
+
+def _windows_remote(path: str) -> bool | None:
+    if path.startswith("\\\\") or path.startswith("//"):
+        return True  # UNC path: \\server\share
+    drive = os.path.splitdrive(path)[0]
+    if not drive:
+        return None
+    import ctypes
+
+    DRIVE_REMOTE = 4
+    return ctypes.windll.kernel32.GetDriveTypeW(drive + "\\") == DRIVE_REMOTE
+
+
+def is_network_path(path) -> bool | None:
+    """Whether path is on network storage (NFS, SMB, ...); None if unknown."""
+    try:
+        p = os.path.realpath(str(path))
+        if sys.platform.startswith("win"):
+            return _windows_remote(p)
+        if sys.platform.startswith("linux"):
+            mounts = _linux_mounts(Path("/proc/mounts").read_text())
+        elif sys.platform == "darwin":
+            import subprocess
+
+            text = subprocess.run(
+                ["/sbin/mount"], capture_output=True, text=True, timeout=10
+            ).stdout
+            mounts = _macos_mounts(text)
+        else:
+            return None
+        fstype = _mount_fstype(p, mounts)
+        return None if fstype is None else fstype.lower() in NETWORK_FS
+    except Exception as e:  # noqa: BLE001 - detection is best effort
+        log.debug("could not tell whether %s is on network storage: %s", path, e)
+        return None
+
+
+def enabled(cfg: dict, src_dir=None) -> bool:
+    """import.overlap: true / false, or auto: on when the source folder is on
+    network storage (there the import waits on reads and the overlapped work
+    fits alongside it; from local disks the import is short and CPU-bound, and
+    the overlap made a whole brain 15% slower)."""
+    v = (cfg.get("import") or {}).get("overlap", "auto")
+    if isinstance(v, str) and v.lower() == "auto":
+        net = is_network_path(src_dir) if src_dir is not None else None
+        log.info(
+            "import.overlap auto: source %s -> %s",
+            {True: "on network storage", False: "on local storage"}.get(
+                net, "storage type unknown"
+            ),
+            "on" if net else "off",
+        )
+        return bool(net)
+    if isinstance(v, str):
+        if v.lower() in ("true", "on", "yes", "1"):
+            return True
+        if v.lower() in ("false", "off", "no", "0", ""):
+            return False
+        raise ValueError(f"import.overlap: {v!r} (auto, true or false)")
+    return bool(v)
 
 
 def supported(cfg: dict) -> tuple[bool, str]:

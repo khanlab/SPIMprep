@@ -406,7 +406,7 @@ def run_all(
     (work / TIMINGS_JSON).unlink(missing_ok=True)  # a fresh run
     from .steps import overlap
 
-    overlapped = overlap.enabled(cfg)
+    overlapped = overlap.enabled(cfg, src_dir)
     if overlapped:
         ok, why = overlap.supported(cfg)
         if not ok:

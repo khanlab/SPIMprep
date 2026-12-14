@@ -18,9 +18,11 @@ import:
   intensity_rescaling: 0.5
   z_slab: 32 # z-planes per read
   # run the flatfield fit, channel scoring, background check and pairwise
-  # registrations while the tiles are imported (same results; for sources on
-  # network storage, where the import waits on reads). `spimprep run` only
-  overlap: false
+  # registrations while the tiles are imported (same results; `spimprep run`
+  # only). auto: when the source is on network storage (NFS, SMB, ...), where
+  # the import waits on reads (whole brain from NFS 9.5% faster; from local
+  # NVMe, where the import is short and CPU-bound, 15% slower); true / false
+  overlap: auto
   open_threads: 32 # source stacks opened (headers read) in parallel
   # raw.zarr layout: shards (one file each; zyx, capped at the tile size) of
   # chunk_z-plane chunks. Single planes (flatfield fit) and 3D blocks

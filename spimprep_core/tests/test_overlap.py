@@ -131,3 +131,47 @@ def test_plane_source_reads_like_tile_array(run_dirs, make_cfg, tmp_path):
         np.testing.assert_array_equal(p[k], a[k])
     with pytest.raises(KeyError):
         p[1, :, 0]
+
+
+def test_network_storage_detection(monkeypatch, tmp_path):
+    """Mount table parsing (Linux, macOS) and import.overlap auto/true/false."""
+    from spimprep_core.steps import overlap
+
+    linux = (
+        "/dev/sda1 / ext4 rw 0 0\n"
+        "server:/export /nfs/data nfs4 rw 0 0\n"
+        "/dev/md0 /nfs/data/local xfs rw 0 0\n"
+        "//srv/share /mnt/my\\040share cifs rw 0 0\n"
+    )
+    m = overlap._linux_mounts(linux)
+    assert overlap._mount_fstype("/nfs/data/brain/a.tif", m) == "nfs4"
+    assert overlap._mount_fstype("/nfs/data/local/x", m) == "xfs"
+    assert overlap._mount_fstype("/nfs/database", m) == "ext4"
+    assert overlap._mount_fstype("/mnt/my share/b", m) == "cifs"
+    mac = (
+        "/dev/disk3s1s1 on / (apfs, sealed, local, read-only, journaled)\n"
+        "//user@srv/lab on /Volumes/lab (smbfs, nodev, nosuid, mounted by u)\n"
+    )
+    m = overlap._macos_mounts(mac)
+    assert overlap._mount_fstype("/Volumes/lab/brain", m) == "smbfs"
+    assert overlap._mount_fstype("/Users/u/brain", m) == "apfs"
+
+    cfg = {"import": {"overlap": "auto"}}
+    monkeypatch.setattr(overlap, "is_network_path", lambda p: True)
+    assert overlap.enabled(cfg, tmp_path)
+    monkeypatch.setattr(overlap, "is_network_path", lambda p: False)
+    assert not overlap.enabled(cfg, tmp_path)
+    monkeypatch.setattr(overlap, "is_network_path", lambda p: None)
+    assert not overlap.enabled(cfg, tmp_path)
+    assert overlap.enabled({"import": {"overlap": True}}, tmp_path)
+    assert not overlap.enabled({"import": {"overlap": False}}, tmp_path)
+    assert not overlap.enabled({"import": {}}, None)  # auto without a source
+    with pytest.raises(ValueError):
+        overlap.enabled({"import": {"overlap": "sometimes"}}, tmp_path)
+
+
+def test_network_storage_on_this_machine(tmp_path):
+    """The real detection runs here and gives a bool or None."""
+    from spimprep_core.steps.overlap import is_network_path
+
+    assert is_network_path(tmp_path) in (True, False, None)
