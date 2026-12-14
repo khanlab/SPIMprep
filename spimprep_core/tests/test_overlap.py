@@ -2,6 +2,7 @@
 same results as the steps run one after another."""
 
 import json
+import multiprocessing as mp
 
 import numpy as np
 import pytest
@@ -76,7 +77,18 @@ def test_overlapped_run_gives_the_same_outputs(run_dirs, synthetic, make_cfg, tm
     assert timings["flatfield fit"]["during_import"] is True
 
 
-@pytest.mark.parametrize("start_method", ["fork", "spawn"])
+@pytest.mark.parametrize(
+    "start_method",
+    [
+        pytest.param(
+            "fork",
+            marks=pytest.mark.skipif(
+                "fork" not in mp.get_all_start_methods(), reason="no fork (Windows)"
+            ),
+        ),
+        "spawn",
+    ],
+)
 def test_overlapped_background_check(synthetic, make_cfg, tmp_path, start_method):
     """With the background check on (and a dark tile excluded or not), the
     tile means, included tiles and registration are the same; under spawn too
