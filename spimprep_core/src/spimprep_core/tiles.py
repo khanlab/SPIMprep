@@ -30,6 +30,28 @@ log = logging.getLogger("spimprep")
 _PROFILES: dict = {}  # per process: Correction.key -> (flats, darks)
 
 
+def open_raw(path):
+    """The imported tiles (tile, c, z, y, x) at path, read only: WORK/raw.zarr
+    (a zarr array) or WORK/raw_tiff.json (the source TIFFs read in place,
+    import.mode direct; same interface and values)."""
+    from .io.tiff_tiles import TiffTiles, is_descriptor
+
+    if is_descriptor(path):
+        return TiffTiles.open(path)
+    import zarr
+
+    return zarr.open_array(str(path), mode="r")
+
+
+def raw_path(work) -> Path:
+    """WORK's imported tiles: raw_tiff.json if the import read the source in
+    place (import.mode direct), else raw.zarr."""
+    from .io.tiff_tiles import RAW_TIFF
+
+    work = Path(work)
+    return work / RAW_TIFF if (work / RAW_TIFF).exists() else work / "raw.zarr"
+
+
 def read_chunks(arr) -> tuple:
     """Chunk shape to read a zarr array in: its shards if sharded (whole shard
     files), else its chunks."""
@@ -127,10 +149,8 @@ class TileArray:
     applied on read; supports integer and slice (also strided) indexing."""
 
     def __init__(self, source: "TileSource"):
-        import zarr
-
         self.source = source
-        self.arr = zarr.open_array(str(source.path), mode="r")
+        self.arr = open_raw(source.path)
         self.shape = tuple(int(n) for n in self.arr.shape)
         self.dtype = self.arr.dtype
         self.ndim = len(self.shape)

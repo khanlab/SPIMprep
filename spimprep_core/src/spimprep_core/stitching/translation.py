@@ -225,9 +225,9 @@ def cache_unit_shape(source, tile_chunks, cache_unit="chunk"):
         raise ValueError(
             f"fusion.cache_unit must be chunk or shard, not {cache_unit!r}"
         )
-    import zarr
+    from ..tiles import open_raw
 
-    return tuple(int(c) for c in zarr.open_array(str(source), mode="r").chunks[1:])
+    return tuple(int(c) for c in open_raw(source).chunks[1:])
 
 
 class TranslationFuser:

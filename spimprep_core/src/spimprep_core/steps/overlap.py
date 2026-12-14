@@ -381,7 +381,8 @@ def import_overlapped(src_dir, work, cfg: dict) -> tuple:
     (layout, Overlap); pass the Overlap to register_step.register as `pre`.
     The flatfield models are written; the register step is still to run."""
     work = Path(work)
-    plan = import_tiles.plan_import(src_dir, work, cfg)
+    # the overlapped import fills raw.zarr (run_all turns it off for direct)
+    plan = import_tiles.plan_import(src_dir, work, cfg, mode="copy")
     layout = plan.layout
     n_t, n_c = layout.n_tiles, layout.n_channels
     nz, ny, nx = layout.shape_zyx

@@ -24,6 +24,7 @@ import zarr
 from .. import events
 from .. import parallel
 from ..config import n_workers
+from ..tiles import open_raw, raw_path
 from ..zarr_utils import create_array
 
 log = logging.getLogger("spimprep")
@@ -71,7 +72,7 @@ def reduce_plane(plane, prefactor: int) -> np.ndarray:
 
 def _load_plane(t: int, z: int) -> np.ndarray:
     if _W["arr"] is None:
-        _W["arr"] = zarr.open_array(_W["path"], mode="r")
+        _W["arr"] = open_raw(_W["path"])
     return reduce_plane(_W["arr"][t, _W["channel"], z], _W["prefactor"])
 
 
@@ -111,7 +112,7 @@ def sample_index(n_tiles: int, n_z: int, max_n: int) -> list:
 def sample_channel(zarr_path, channel: int, cfg: dict) -> np.ndarray:
     """Random sample of block-averaged z-planes of one channel (over all tiles)."""
     fcfg = cfg["flatfield"]
-    arr = zarr.open_array(str(zarr_path), mode="r")
+    arr = open_raw(zarr_path)
     n_tiles, _, n_z, _, _ = arr.shape
     max_n = int(fcfg.get("max_n_images", 5000))
     prefactor = int(fcfg.get("downsample", 4))
@@ -197,8 +198,8 @@ def fit(work, cfg: dict, samples=None) -> list:
     """
     work = Path(work)
     fcfg = cfg["flatfield"]
-    raw = work / "raw.zarr"
-    arr = zarr.open_array(str(raw), mode="r")
+    raw = raw_path(work)
+    arr = open_raw(raw)
     n_y, n_x = arr.shape[-2:]
     prefactor = int(fcfg.get("downsample", 4))
     device = fcfg.get("device", "auto") or "auto"
@@ -288,7 +289,7 @@ def _init_apply(src, dst, flats, darks, z_slab):
 def _apply_slab(t: int, c: int, z0: int) -> int:
     if _W["arrs"] is None:
         _W["arrs"] = (
-            zarr.open_array(_W["src"], mode="r"),
+            open_raw(_W["src"]),
             zarr.open_array(_W["dst"], mode="r+"),
         )
     src, out = _W["arrs"]
@@ -314,9 +315,9 @@ def apply(work, cfg: dict) -> str | None:
             )
         log.info("flatfield correction is applied on read (no corrected copy)")
         return None
-    src_path = str(work / "raw.zarr")
+    src_path = str(raw_path(work))
     dst_path = str(work / FLATCORR_ZARR)
-    src = zarr.open_array(src_path, mode="r")
+    src = open_raw(src_path)
     n_tiles, n_chans, n_z, n_y, n_x = src.shape
     out_chunks = [int(v) for v in cfg["flatfield"].get("out_chunks", [256, 256, 256])]
     flats, darks = load_profiles(
@@ -355,6 +356,31 @@ def write_corrected(cfg: dict) -> bool:
     return bool(cfg["flatfield"].get("write_corrected", False))
 
 
+_CHECKED: set = set()
+
+
+def check_raw_sources(raw) -> None:
+    """With import.mode direct (raw is WORK/raw_tiff.json), fail if a source
+    TIFF is missing or changed since the import (checked once per process)."""
+    from ..io.tiff_tiles import is_descriptor
+
+    if not is_descriptor(raw) or not Path(raw).exists():
+        return
+    key = (str(raw), Path(raw).stat().st_mtime_ns)
+    if key in _CHECKED:
+        return
+    bad = open_raw(raw).check_sources()
+    if bad:
+        more = f" (and {len(bad) - 5} more)" if len(bad) > 5 else ""
+        raise RuntimeError(
+            "import.mode direct reads the source TIFFs in place, but some are "
+            "missing or changed since the import; import again: "
+            + "; ".join(bad[:5])
+            + more
+        )
+    _CHECKED.add(key)
+
+
 def tile_source(work, cfg: dict):
     """The tiles read by registration, gains, fusion and the QC: raw.zarr with
     the flatfield profiles applied on read, or the written flatcorr.zarr with
@@ -363,7 +389,8 @@ def tile_source(work, cfg: dict):
     from ..tiles import Correction, TileSource
 
     work = Path(work)
-    raw = work / "raw.zarr"
+    raw = raw_path(work)
+    check_raw_sources(raw)
     if not cfg["flatfield"].get("enabled", True):
         return TileSource(str(raw))
     if write_corrected(cfg):
@@ -371,7 +398,7 @@ def tile_source(work, cfg: dict):
             return TileSource(str(work / FLATCORR_ZARR))
         log.warning("no %s in %s: reading uncorrected tiles", FLATCORR_ZARR, work)
         return TileSource(str(raw))
-    arr = zarr.open_array(str(raw), mode="r")
+    arr = open_raw(raw)
     n_chans, n_y, n_x = arr.shape[1], arr.shape[3], arr.shape[4]
     dirs = [model_dir(work, c) for c in range(n_chans)]
     if not all((d / "profiles.npz").exists() for d in dirs):

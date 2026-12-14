@@ -17,6 +17,12 @@ import:
   # does not wrap
   intensity_rescaling: 0.5
   z_slab: 32 # z-planes per read
+  # copy: copy the tiles into WORK/raw.zarr (compressed) and read that.
+  # direct: no copy; later steps read the source TIFFs in place (the import
+  # writes WORK/raw_tiff.json and reads each tile once for its statistics; the
+  # source must stay in place, unchanged, while the work folder is used). Same
+  # outputs. auto: direct on local storage, copy on network storage
+  mode: copy
   # run the flatfield fit, channel scoring, background check and pairwise
   # registrations while the tiles are imported (same results; `spimprep run`
   # only). auto: when the source is on network storage (NFS, SMB, ...), where

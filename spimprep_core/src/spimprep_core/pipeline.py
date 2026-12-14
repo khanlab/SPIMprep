@@ -406,7 +406,14 @@ def run_all(
     (work / TIMINGS_JSON).unlink(missing_ok=True)  # a fresh run
     from .steps import overlap
 
+    from .steps.import_tiles import import_mode
+
+    direct = import_mode(cfg, src_dir) == "direct"
     overlapped = overlap.enabled(cfg, src_dir)
+    if overlapped and direct:
+        # nothing to overlap: there is no copy to wait for
+        log.info("import.overlap is off: import.mode is direct (no raw.zarr copy)")
+        overlapped = False
     if overlapped:
         ok, why = overlap.supported(cfg)
         if not ok:
