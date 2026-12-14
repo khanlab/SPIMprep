@@ -77,17 +77,14 @@ def select_channel(selection, layout: TileLayout, scores: dict | None) -> int:
     return layout.channel_index(selection)
 
 
-def score_channels(zarr_path, layout: TileLayout, cfg: dict, out_json=None) -> dict:
+def scoring_plan(layout: TileLayout, cfg: dict, shape) -> dict:
+    """What channel scoring reads, from the layout alone: the overlapping face
+    neighbours, the sampled z positions, the (tile, z) planes of the threshold
+    sample (read at [::8, ::8]) and the scoring tasks (each reads plane z of
+    tiles i and j). planes(): every (tile, z) plane any of them reads."""
     opts = dict(cfg.get("overlap_scoring") or {})
-    ds = int(opts.get("downsample", 4))
     n_z = int(opts.get("n_z", 6))
-    max_shift_px = int(opts.get("max_shift_px", 32))
-    min_tissue_frac = float(opts.get("min_tissue_fraction", 0.2))
-    stains = list(layout.channels)
-
-    src = as_tile_source(zarr_path)
-    arr = src.open()
-    n_tiles, n_ch, nz, ny, nx = arr.shape
+    n_tiles, n_ch, nz, ny, nx = (int(n) for n in shape)
     spacing = layout.spacing()
     origins = layout.origins()
     eye = [np.eye(4)] * n_tiles
@@ -100,13 +97,10 @@ def score_channels(zarr_path, layout: TileLayout, cfg: dict, out_json=None) -> d
     z_samples = np.linspace(0.2 * nz, 0.8 * nz, n_z).astype(int)
 
     rng = np.random.default_rng(0)
-    sample = np.stack(
-        [
-            arr[int(t), :, int(z), ::8, ::8]
-            for t, z in zip(rng.integers(0, n_tiles, 48), rng.integers(0, nz, 48))
-        ]
-    ).astype(np.float32)
-    thr = [inorm.tissue_threshold(sample[:, c]) for c in range(n_ch)]
+    thr_planes = [
+        (int(t), int(z))
+        for t, z in zip(rng.integers(0, n_tiles, 48), rng.integers(0, nz, 48))
+    ]
 
     tasks = []
     for p, (i, j, (lo, hi)) in enumerate(overlaps):
@@ -131,12 +125,46 @@ def score_channels(zarr_path, layout: TileLayout, cfg: dict, out_json=None) -> d
                     tuple(int(v) for v in ext[1:]),
                 )
             )
+    return dict(
+        overlaps=overlaps, z_samples=z_samples, thr_planes=thr_planes, tasks=tasks
+    )
+
+
+def scoring_planes(plan: dict) -> set:
+    """Every (tile, z) plane channel scoring reads (all channels of each)."""
+    planes = set(plan["thr_planes"])
+    for _, z, i, j, *_ in plan["tasks"]:
+        planes.update({(int(i), z), (int(j), z)})
+    return planes
+
+
+def score_channels(
+    zarr_path, layout: TileLayout, cfg: dict, out_json=None, workers=None
+) -> dict:
+    """Score every channel on the tile overlaps (see the module docstring);
+    zarr_path: the tiles (a TileSource or a zarr path). workers: process pool
+    size (default n_workers(cfg); 1 runs in this process)."""
+    opts = dict(cfg.get("overlap_scoring") or {})
+    ds = int(opts.get("downsample", 4))
+    max_shift_px = int(opts.get("max_shift_px", 32))
+    min_tissue_frac = float(opts.get("min_tissue_fraction", 0.2))
+    stains = list(layout.channels)
+
+    src = as_tile_source(zarr_path)
+    arr = src.open()
+    n_ch = int(arr.shape[1])
+    plan = scoring_plan(layout, cfg, arr.shape)
+    overlaps, z_samples, tasks = plan["overlaps"], plan["z_samples"], plan["tasks"]
+    sample = np.stack([arr[t, :, z, ::8, ::8] for t, z in plan["thr_planes"]]).astype(
+        np.float32
+    )
+    thr = [inorm.tissue_threshold(sample[:, c]) for c in range(n_ch)]
 
     t0 = time.time()
     results = parallel.run_tasks(
         _score,
         tasks,
-        n_workers(cfg),
+        n_workers(cfg) if workers is None else workers,
         initializer=_init,
         initargs=(src, thr, ds, max_shift_px, min_tissue_frac),
         label="channel scoring",

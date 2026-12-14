@@ -38,13 +38,41 @@ def _init_sample(src):
     _W.update(src=src, arr=None)
 
 
+def _sum_planes(arr, t: int, c: int, za: int, zb: int, z_step: int) -> tuple:
+    x = arr[t, c, za:zb:z_step]
+    return float(x.sum(dtype=np.float64)), int(x.size)
+
+
 def _plane_sum(t: int, c: int, za: int, zb: int, z_step: int) -> tuple:
     """Sum and voxel count of planes za, za + z_step, ... < zb of tile t,
     channel c (flatfield applied)."""
     if _W["arr"] is None:
         _W["arr"] = _W["src"].open()
-    x = _W["arr"][t, c, za:zb:z_step]
-    return float(x.sum(dtype=np.float64)), int(x.size)
+    return _sum_planes(_W["arr"], t, c, za, zb, z_step)
+
+
+def _mean_tasks(arr, tiles, channel: int) -> list:
+    """(t, c, za, zb, z_step) per tile and shard of planes, for every
+    (n_z // 64)-th plane from plane 0."""
+    n_z = int(arr.shape[2])
+    z_step = max(1, n_z // 64)
+    zs = int(arr.chunks[2])  # read chunks (shards) along z
+    tasks = []
+    for t in tiles:
+        for z0 in range(0, n_z, zs):
+            za = -(-z0 // z_step) * z_step  # first sampled plane in [z0, z0 + zs)
+            if za < min(z0 + zs, n_z):
+                tasks.append((t, channel, za, min(z0 + zs, n_z), z_step))
+    return tasks
+
+
+def tile_mean(arr, t: int, channel: int) -> float:
+    """sampled_tile_means of one tile, read in this process (arr: an opened
+    TileSource); the same value."""
+    acc = np.zeros(2)
+    for task in _mean_tasks(arr, [t], channel):
+        acc += _sum_planes(arr, *task)
+    return float(acc[0] / max(acc[1], 1))
 
 
 def sampled_tile_means(src, channel: int, n_workers: int = 1) -> np.ndarray:
@@ -52,15 +80,8 @@ def sampled_tile_means(src, channel: int, n_workers: int = 1) -> np.ndarray:
     `channel`, flatfield applied. Reads only those planes (the zarr chunks that
     hold them), one task per tile and shard of planes."""
     arr = src.open()
-    n_t, _, n_z = arr.shape[:3]
-    z_step = max(1, n_z // 64)
-    zs = int(arr.chunks[2])  # read chunks (shards) along z
-    tasks = []
-    for t in range(n_t):
-        for z0 in range(0, n_z, zs):
-            za = -(-z0 // z_step) * z_step  # first sampled plane in [z0, z0 + zs)
-            if za < min(z0 + zs, n_z):
-                tasks.append((t, channel, za, min(z0 + zs, n_z), z_step))
+    n_t = arr.shape[0]
+    tasks = _mean_tasks(arr, range(n_t), channel)
     results = parallel.run_tasks(
         _plane_sum,
         tasks,
@@ -116,16 +137,29 @@ def tileset(work, cfg, layout: TileLayout, gains_npz=None) -> TileSet:
     )
 
 
-def register(work, cfg: dict) -> dict:
+def register(work, cfg: dict, pre=None) -> dict:
+    """Channel scoring, background check, registration and tile gains.
+
+    pre: results computed while the tiles were imported (steps.overlap.Overlap),
+    used instead of computing them again: channel scores (``scores``), tile
+    means of the background check (``tile_means``, by tile) and pairwise
+    registrations (``pairwise``, see MultiviewStitcherBackend.register)."""
     work = Path(work)
     layout = TileLayout.load(work)
     src = tile_source(work, cfg)
     log.info("registering %s", src.describe())
 
-    with readstats.step("register: channel scoring"):
-        scores = channel_scoring.score_channels(
-            src, layout, cfg, out_json=work / channel_scoring.CHANNEL_JSON
-        )
+    pre_scores = getattr(pre, "scores", None)
+    if pre_scores is not None:
+        scores = pre_scores
+        out_json = work / channel_scoring.CHANNEL_JSON
+        out_json.parent.mkdir(parents=True, exist_ok=True)
+        out_json.write_text(json.dumps(scores, indent=1))
+    else:
+        with readstats.step("register: channel scoring"):
+            scores = channel_scoring.score_channels(
+                src, layout, cfg, out_json=work / channel_scoring.CHANNEL_JSON
+            )
     reg_channel = int(scores["selected_index"])
 
     tiles = tileset(work, cfg, layout)
@@ -135,9 +169,13 @@ def register(work, cfg: dict) -> dict:
     min_tiles = int(rcfg.get("exclude_background_min_tiles", 8))
     background = {}
     if rcfg.get("exclude_background_tiles", True) and tiles.n_tiles >= min_tiles:
-        with readstats.step("register: background check"):
-            means = sampled_tile_means(src, reg_channel, n_workers(cfg))
-            include = tiles_with_sample(means, background)
+        pre_means = getattr(pre, "tile_means", None) or {}
+        if len(pre_means) == tiles.n_tiles:
+            means = np.array([pre_means[t] for t in range(tiles.n_tiles)])
+        else:
+            with readstats.step("register: background check"):
+                means = sampled_tile_means(src, reg_channel, n_workers(cfg))
+        include = tiles_with_sample(means, background)
     else:
         include = [True] * tiles.n_tiles
     log.info(
@@ -151,7 +189,17 @@ def register(work, cfg: dict) -> dict:
     # optimisation in one call
     events.progress(0, 1, "stage", stage="registration")
     with readstats.step("register: pairwise + global"):
-        result = backend.register(tiles, reg_channel, include, rcfg)
+        result = backend.register(
+            tiles,
+            reg_channel,
+            include,
+            rcfg,
+            **(
+                {"pairwise": pre.pairwise}
+                if getattr(pre, "pairwise", None) is not None
+                else {}
+            ),
+        )
     events.progress(1, 1, "stage", stage="registration")
     save_affines(work / AFFINES_NPZ, result.affines)
     for i, A in enumerate(result.affines):
