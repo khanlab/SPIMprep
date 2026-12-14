@@ -94,20 +94,13 @@ def _plane(t: int, z: int):
     stored in the plane store if channel scoring reads it; returned reduced
     (one per channel) if the flatfield fit samples it."""
     w = import_tiles._W
-
-    def read(c):
+    planes = []
+    for c in range(_W["n_ch"]):
         p = w["readers"][(t, c)].read(z, z + 1)
         if w["rescale"] != 1.0:
             p = (p * np.float32(w["rescale"])).astype(np.uint16)
-        return p[0]
-
-    # single planes are latency-bound on network storage: read the channels'
-    # files at the same time
-    if _W.get("threads") is None:
-        from concurrent.futures import ThreadPoolExecutor
-
-        _W["threads"] = ThreadPoolExecutor(_W["n_ch"])
-    x = np.stack(list(_W["threads"].map(read, range(_W["n_ch"]))))
+        planes.append(p[0])
+    x = np.stack(planes)
     k = _W["index"].get((t, z))
     if k is not None:
         if _W["store"] is None:
@@ -262,6 +255,27 @@ class _Worker(threading.Thread):
 # ---------------------------------------------------------------------------
 
 
+def order_tasks(plane_tasks: list, import_tasks: list, how=None) -> list:
+    """Pool order of the plane reads and the import. "first" (default): all
+    planes, then the import. "interleave": planes spread over the first third
+    of the import, so their small reads (latency-bound on network storage) go
+    alongside the import's large ones; the fit starts later."""
+    how = how or "first"
+    if how == "first" or not plane_tasks or not import_tasks:
+        return plane_tasks + import_tasks
+    if how != "interleave":
+        raise ValueError(f"import.overlap_planes: {how!r} (first or interleave)")
+    n_mix = max(1, len(import_tasks) // 3)
+    per = -(-len(plane_tasks) // n_mix)  # planes after each import task
+    out, p = [], 0
+    for k, task in enumerate(import_tasks):
+        out.append(task)
+        if k < n_mix:
+            out += plane_tasks[p : p + per]
+            p += per
+    return out + plane_tasks[p:]
+
+
 def import_overlapped(src_dir, work, cfg: dict) -> tuple:
     """Import with the flatfield fit, channel scoring, background check and
     pairwise registrations alongside (see the module docstring). Returns
@@ -291,16 +305,20 @@ def import_overlapped(src_dir, work, cfg: dict) -> tuple:
     planes = sorted(set(ff_index) | set(sc_planes))
     plane_tasks = [("plane", t, z, 0) for t, z in planes]
     import_tasks = plan.tasks("tile")
-    tasks = plane_tasks + [("import",) + tuple(t) for t in import_tasks]
+    imports = [("import", k) + tuple(t) for k, t in enumerate(import_tasks)]
+    tasks = order_tasks(
+        plane_tasks, imports, (cfg.get("import") or {}).get("overlap_planes")
+    )
     left = {t: 0 for t in range(n_t)}
     for t, _, _ in import_tasks:
         left[t] += 1
     log.info(
-        "overlapped import: %d planes first (%d flatfield samples, %d for "
-        "channel scoring), then %d tiles one after another",
+        "overlapped import: %d planes (%d flatfield samples, %d for "
+        "channel scoring) %s, %d tiles one after another",
         len(planes),
         len(ff_index),
         len(sc_planes),
+        "first" if tasks[: len(plane_tasks)] == plane_tasks else "interleaved",
         n_t,
     )
 
@@ -322,7 +340,7 @@ def import_overlapped(src_dir, work, cfg: dict) -> tuple:
     events.progress(0, len(import_tasks), "tile slabs")
     n_done = 0
     with parallel.pool(n_workers_, _init, initargs) as ex:
-        futs = {ex.submit(_task, *task): i for i, task in enumerate(tasks)}
+        futs = {ex.submit(_task, *task[:1], *task[-3:]): task for task in tasks}
         # the thread starts after the pool's workers exist (fork: no threads
         # other than the pool's own while forking)
         worker.start()
@@ -330,10 +348,10 @@ def import_overlapped(src_dir, work, cfg: dict) -> tuple:
             t_planes = 0.0
             worker.planes_done(samples)
         for f in as_completed(futs):
-            i = futs[f]
+            task = futs[f]
             res = f.result()
-            if i < len(plane_tasks):
-                _, t, z, _ = tasks[i]
+            if task[0] == "plane":
+                _, t, z, _ = task
                 if res is not None:
                     samples[(t, z)] = res
                 n_planes_left -= 1
@@ -342,7 +360,7 @@ def import_overlapped(src_dir, work, cfg: dict) -> tuple:
                     log.info("read %d planes in %.1fs", len(planes), t_planes)
                     worker.planes_done(samples)
                 continue
-            k = i - len(plane_tasks)
+            k = task[1]
             results[k] = res
             n_done += 1
             events.progress(n_done, len(import_tasks), "tile slabs")
