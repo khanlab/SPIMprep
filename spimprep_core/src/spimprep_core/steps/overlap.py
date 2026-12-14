@@ -94,13 +94,20 @@ def _plane(t: int, z: int):
     stored in the plane store if channel scoring reads it; returned reduced
     (one per channel) if the flatfield fit samples it."""
     w = import_tiles._W
-    planes = []
-    for c in range(_W["n_ch"]):
+
+    def read(c):
         p = w["readers"][(t, c)].read(z, z + 1)
         if w["rescale"] != 1.0:
             p = (p * np.float32(w["rescale"])).astype(np.uint16)
-        planes.append(p[0])
-    x = np.stack(planes)
+        return p[0]
+
+    # single planes are latency-bound on network storage: read the channels'
+    # files at the same time
+    if _W.get("threads") is None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        _W["threads"] = ThreadPoolExecutor(_W["n_ch"])
+    x = np.stack(list(_W["threads"].map(read, range(_W["n_ch"]))))
     k = _W["index"].get((t, z))
     if k is not None:
         if _W["store"] is None:

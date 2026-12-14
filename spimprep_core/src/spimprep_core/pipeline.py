@@ -146,6 +146,25 @@ def run_import_overlapped(src_dir, work, cfg: dict):
     return layout, pre
 
 
+def release_memory() -> None:
+    """Collect garbage and give freed heap back to the OS (glibc only), so
+    worker pools forked afterwards start from a smaller parent."""
+    import ctypes
+    import gc
+
+    gc.collect()
+    if sys.platform.startswith("linux"):
+        try:
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+        except (OSError, AttributeError):
+            pass
+    try:
+        rss = Path("/proc/self/status").read_text().split("VmRSS:")[1].split()[0]
+        log.info("memory released: %d MB resident", int(rss) // 1024)
+    except (OSError, IndexError, ValueError):
+        pass
+
+
 def run_flatfield(work, cfg: dict, fit: bool = True, apply: bool = True):
     with events.step("flatfield"):
         return _run_flatfield(work, cfg, fit, apply)
@@ -402,7 +421,10 @@ def run_all(
             ),
             # the models are fitted during the import (apply: on read)
             ("flatfield", lambda: run_flatfield(work, cfg, fit=False)),
-            ("register", lambda: run_register(work, cfg, pre=state["pre"])),
+            ("register", lambda: run_register(work, cfg, pre=state.pop("pre"))),
+            # before fusion forks its workers: the pairwise registrations ran
+            # in this process (dask threads), leaving freed heap behind
+            ("release memory", release_memory),
         ]
     else:
         steps = [
