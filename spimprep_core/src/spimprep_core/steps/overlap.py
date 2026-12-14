@@ -255,27 +255,6 @@ class _Worker(threading.Thread):
 # ---------------------------------------------------------------------------
 
 
-def order_tasks(plane_tasks: list, import_tasks: list, how=None) -> list:
-    """Pool order of the plane reads and the import. "first" (default): all
-    planes, then the import. "interleave": planes spread over the first third
-    of the import, so their small reads (latency-bound on network storage) go
-    alongside the import's large ones; the fit starts later."""
-    how = how or "first"
-    if how == "first" or not plane_tasks or not import_tasks:
-        return plane_tasks + import_tasks
-    if how != "interleave":
-        raise ValueError(f"import.overlap_planes: {how!r} (first or interleave)")
-    n_mix = max(1, len(import_tasks) // 3)
-    per = -(-len(plane_tasks) // n_mix)  # planes after each import task
-    out, p = [], 0
-    for k, task in enumerate(import_tasks):
-        out.append(task)
-        if k < n_mix:
-            out += plane_tasks[p : p + per]
-            p += per
-    return out + plane_tasks[p:]
-
-
 def import_overlapped(src_dir, work, cfg: dict) -> tuple:
     """Import with the flatfield fit, channel scoring, background check and
     pairwise registrations alongside (see the module docstring). Returns
@@ -306,19 +285,18 @@ def import_overlapped(src_dir, work, cfg: dict) -> tuple:
     plane_tasks = [("plane", t, z, 0) for t, z in planes]
     import_tasks = plan.tasks("tile")
     imports = [("import", k) + tuple(t) for k, t in enumerate(import_tasks)]
-    tasks = order_tasks(
-        plane_tasks, imports, (cfg.get("import") or {}).get("overlap_planes")
-    )
+    # the planes first: mixing them into the import gave the same total on
+    # NFS (the server's cost of random single-plane reads stays the same)
+    tasks = plane_tasks + imports
     left = {t: 0 for t in range(n_t)}
     for t, _, _ in import_tasks:
         left[t] += 1
     log.info(
         "overlapped import: %d planes (%d flatfield samples, %d for "
-        "channel scoring) %s, %d tiles one after another",
+        "channel scoring) first, then %d tiles one after another",
         len(planes),
         len(ff_index),
         len(sc_planes),
-        "first" if tasks[: len(plane_tasks)] == plane_tasks else "interleaved",
         n_t,
     )
 

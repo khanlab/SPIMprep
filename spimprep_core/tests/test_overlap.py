@@ -76,27 +76,8 @@ def test_overlapped_run_gives_the_same_outputs(run_dirs, synthetic, make_cfg, tm
     assert timings["flatfield fit"]["during_import"] is True
 
 
-def test_order_tasks():
-    from spimprep_core.steps.overlap import order_tasks
-
-    planes = [("plane", i) for i in range(7)]
-    imports = [("import", i) for i in range(9)]
-    assert order_tasks(planes, imports) == planes + imports
-    mixed = order_tasks(planes, imports, "interleave")
-    assert sorted(mixed) == sorted(planes + imports)
-    assert [t for t in mixed if t[0] == "import"] == imports
-    assert [t for t in mixed if t[0] == "plane"] == planes
-    assert mixed.index(planes[-1]) < mixed.index(imports[3])
-    with pytest.raises(ValueError):
-        order_tasks(planes, imports, "last")
-
-
-@pytest.mark.parametrize(
-    "start_method,planes", [("fork", "first"), ("spawn", "interleave")]
-)
-def test_overlapped_background_check(
-    synthetic, make_cfg, tmp_path, start_method, planes
-):
+@pytest.mark.parametrize("start_method", ["fork", "spawn"])
+def test_overlapped_background_check(synthetic, make_cfg, tmp_path, start_method):
     """With the background check on (and a dark tile excluded or not), the
     tile means, included tiles and registration are the same; under spawn too
     (macOS, Windows)."""
@@ -105,7 +86,6 @@ def test_overlapped_background_check(
         **{
             "registration.exclude_background_min_tiles": 1,
             "start_method": start_method,
-            "import.overlap_planes": planes,
         }
     )
     _steps(src, tmp_path / "a", cfg, overlapped=False)

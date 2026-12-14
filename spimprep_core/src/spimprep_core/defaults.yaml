@@ -21,9 +21,6 @@ import:
   # registrations while the tiles are imported (same results; for sources on
   # network storage, where the import waits on reads). `spimprep run` only
   overlap: false
-  # with overlap: read the planes of the flatfield fit and channel scoring
-  # first, or interleave them with the first third of the import
-  overlap_planes: first
   open_threads: 32 # source stacks opened (headers read) in parallel
   # raw.zarr layout: shards (one file each; zyx, capped at the tile size) of
   # chunk_z-plane chunks. Single planes (flatfield fit) and 3D blocks
