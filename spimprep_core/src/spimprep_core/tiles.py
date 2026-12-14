@@ -186,6 +186,15 @@ class TileArray:
         in __getitem__ (ints / slices with step >= 1) and must be on one tile.
         Reads the box's chunks between the first and last plane needed in each
         z block: best when the keys cover most of the box in y/x."""
+        if getattr(self.arr, "direct", False):
+            # source TIFFs read in place (import.mode direct): nothing to decode,
+            # so each key reads only its own planes and rows
+            t0 = time.perf_counter()
+            out = [self[k] for k in keys]
+            readstats.add(
+                "tile_request", sum(x.nbytes for x in out), time.perf_counter() - t0
+            )
+            return out
         t0 = time.perf_counter()
         norm = [_as_slices(k, self.shape) for k in keys]
         rng = [[s.indices(n) for s, n in zip(sl, self.shape)] for sl, _ in norm]

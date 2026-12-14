@@ -9,7 +9,7 @@ import pytest
 import zarr
 
 from spimprep_core import pipeline
-from spimprep_core.io.tiff_tiles import RAW_TIFF, TiffTiles
+from spimprep_core.io.tiff_tiles import RAW_TIFF, TiffTiles, rescale_shift
 from spimprep_core.steps.import_tiles import import_mode
 from spimprep_core.tiles import open_raw, raw_path
 
@@ -159,3 +159,15 @@ def test_import_mode_auto(monkeypatch, make_cfg):
     assert import_mode(make_cfg(), "/x") == "copy"
     with pytest.raises(ValueError):
         import_mode(make_cfg(**{"import.mode": "nope"}))
+
+
+@pytest.mark.parametrize("rescale", [1.0, 0.5, 0.25, 0.3, 2.0])
+def test_rescale_like_import(rescale):
+    """TiffTiles' rescaling (a shift for powers of two) gives the import's
+    values for every uint16."""
+    x = np.arange(2**16, dtype=np.uint16)
+    a = TiffTiles.__new__(TiffTiles)
+    a.rescale = rescale
+    a._shift = rescale_shift(rescale)
+    want = x if rescale == 1.0 else (x * np.float32(rescale)).astype(np.uint16)
+    np.testing.assert_array_equal(a._convert(x), want)

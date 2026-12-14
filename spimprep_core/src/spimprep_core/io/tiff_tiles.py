@@ -63,6 +63,14 @@ def write_descriptor(
     return desc
 
 
+def rescale_shift(rescale: float) -> int | None:
+    """k if rescale is 2**-k (0 < k < 16), else None: then (x * rescale) ->
+    uint16 truncates an exact quotient, i.e. is x >> k (same values, no float
+    pass)."""
+    m, e = np.frexp(float(rescale))
+    return int(1 - e) if m == 0.5 and 0 < 1 - e < 16 else None
+
+
 def is_descriptor(path) -> bool:
     return str(path).endswith(".json")
 
@@ -83,6 +91,8 @@ class TiffTiles:
         self.chunks = tuple(int(c) for c in desc["chunks"])
         self.shards = tuple(int(c) for c in desc["shards"])
         self.rescale = float(desc.get("intensity_rescaling", 1.0))
+        self._shift = rescale_shift(self.rescale)
+        self.direct = True  # read only what each request needs (no decoding)
         self.stacks = [
             [BlazeTiff.from_record(r) for r in row] for row in desc["stacks"]
         ]
@@ -117,6 +127,8 @@ class TiffTiles:
     def _convert(self, x: np.ndarray) -> np.ndarray:
         # as import_tiles._import_slab: (x * rescale) -> uint16, else as is
         if self.rescale != 1.0:
+            if self._shift is not None and x.dtype == np.uint16:
+                return np.right_shift(x, self._shift)
             return (x * np.float32(self.rescale)).astype(np.uint16)
         return x.astype(np.uint16, copy=False)
 
