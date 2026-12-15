@@ -130,7 +130,8 @@ spimprep update --dry-run  # print the command it would run
 It looks up the latest release on PyPI and updates the way spimprep was
 installed: `uv tool upgrade spimprep-core` for an unpinned uv install; for a
 pinned one, the install command again with the new version and its lock file;
-`pip install --upgrade` for pip. In a container or a source checkout it prints
+`pip install --upgrade` for pip (a pinned GPU install on Windows keeps the
+CUDA build of torch; see [GPU on Windows](#gpu-on-windows)). In a container or a source checkout it prints
 what to do instead. On Windows the update runs in a new window after
 `spimprep` exits (Windows can't replace the files of a running program).
 

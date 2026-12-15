@@ -42,6 +42,9 @@ LOCK_URL = (
     "/spimprep_core/deploy/{file}"
 )
 TORCH_INDEX = "https://download.pytorch.org/whl/{variant}"
+# Windows GPU: PyPI's Windows torch is CPU-only and there is no Windows GPU lock
+# file, so a pinned update keeps this CUDA 12.4 torch build (README, "GPU on Windows").
+WINDOWS_GPU_TORCH = "torch==2.6.0+cu124"
 CHECK_EVERY_S = 24 * 3600
 NO_CHECK_ENV = "SPIMPREP_NO_UPDATE_CHECK"
 
@@ -133,17 +136,28 @@ def detect_install(prefix: str | Path | None = None) -> Install:
     return Install("source" if editable else "pip", gpu=gpu, prefix=str(prefix))
 
 
-def update_command(inst: Install, version: str) -> list[str] | None:
+def update_command(
+    inst: Install, version: str, platform: str = sys.platform
+) -> list[str] | None:
     """The command that updates this installation to `version` (None: no command)."""
     spec = f"{DIST}[gpu]" if inst.gpu else DIST
     if inst.kind == "uv-tool":
         if not inst.pinned:
             return ["uv", "tool", "upgrade", DIST]
-        variant, lock = (
-            ("cu124", "requirements-gpu-linux.txt")
-            if inst.gpu
-            else ("cpu", "requirements-cpu.txt")
-        )
+        if inst.gpu and platform.startswith("win"):
+            variant, extra = "cu124", ["--with", WINDOWS_GPU_TORCH]
+        elif inst.gpu:
+            variant = "cu124"
+            extra = [
+                "--with-requirements",
+                LOCK_URL.format(version=version, file="requirements-gpu-linux.txt"),
+            ]
+        else:
+            variant = "cpu"
+            extra = [
+                "--with-requirements",
+                LOCK_URL.format(version=version, file="requirements-cpu.txt"),
+            ]
         return [
             "uv",
             "tool",
@@ -155,8 +169,7 @@ def update_command(inst: Install, version: str) -> list[str] | None:
             TORCH_INDEX.format(variant=variant),
             "--index-strategy",
             "unsafe-best-match",
-            "--with-requirements",
-            LOCK_URL.format(version=version, file=lock),
+            *extra,
             f"{spec}=={version}",
         ]
     if inst.kind == "pip":

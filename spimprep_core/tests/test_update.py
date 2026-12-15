@@ -77,9 +77,19 @@ def test_update_commands():
         "spimprep-core-v0.2.0/spimprep_core/deploy/requirements-cpu.txt" in c
         for c in cmd
     )
-    gpu = update_command(Install("uv-tool", pinned=True, gpu=True), "0.2.0")
+    gpu = update_command(
+        Install("uv-tool", pinned=True, gpu=True), "0.2.0", platform="linux"
+    )
     assert gpu[-1] == "spimprep-core[gpu]==0.2.0"
     assert any(c.endswith("requirements-gpu-linux.txt") for c in gpu)
+    # Windows GPU: no Linux lock file; keep the CUDA torch build
+    win = update_command(
+        Install("uv-tool", pinned=True, gpu=True), "0.2.0", platform="win32"
+    )
+    assert win[-1] == "spimprep-core[gpu]==0.2.0"
+    assert "https://download.pytorch.org/whl/cu124" in win
+    assert win[win.index("--with") + 1] == "torch==2.6.0+cu124"
+    assert not any("requirements-" in c for c in win)
     assert update_command(Install("pip"), "0.2.0")[-2:] == [
         "--upgrade",
         "spimprep-core",
