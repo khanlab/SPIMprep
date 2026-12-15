@@ -82,6 +82,14 @@ scipy = "<1.13" # required by basicpy 2.0.0
 basicpy = "==2.0.0"
 multiview-stitcher = "==0.1.64"
 
+# the Blaze steps (`spimprep` CLI) run this repo's package, installed editable.
+# Re-locking after its dependencies change: pixi 0.76 can deadlock building it
+# for several environments at once ("Timeout when waiting for lock on ...
+# uv-cache/sdists"); add this feature to one environment at a time, running
+# `pixi lock` after each.
+[feature.spimprep.pypi-dependencies]
+spimprep-core = { path = "./spimprep_core", editable = true }
+
 [feature.dev.dependencies]
 black   = "*"
 isort   = "*"
@@ -89,13 +97,13 @@ snakefmt = "*"
 pytest  = "*"
 
 [environments.default]
-features = ["runtime", "cpu", "stitch-cpu"]
+features = ["runtime", "cpu", "stitch-cpu", "spimprep"]
 
 [environments.gpu]
-features = ["runtime", "gpu"]
+features = ["runtime", "gpu", "spimprep"]
 
 [environments.dev]
-features = ["runtime", "dev", "cpu", "stitch-cpu"]
+features = ["runtime", "dev", "cpu", "stitch-cpu", "spimprep"]
 
 [environments.dev-only]
 features = ["dev", "cpu"]

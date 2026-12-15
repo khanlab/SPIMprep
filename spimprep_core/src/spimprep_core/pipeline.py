@@ -17,15 +17,22 @@ WORK/
                          summary.json (automatic checks, see spimprep_core.qc),
                          provenance.json (version, host, inputs, config and
                          timings of every step, see spimprep_core.provenance)
+  source/                Blaze files downloaded from a remote source (gs://,
+                         s3://, ...; see spimprep_core.io.remote)
   fused.ome.zarr         fused image, when only Imaris output was asked for
-                         (deleted once the .ims is written)
+                         (deleted once the .ims is written), or before it is
+                         zipped or uploaded (output .ome.zarr.zip or a URL)
   ims_staging/           .ims being written (imaris.staging_dir: work)
 
 Outputs: OME-Zarr and/or Imaris (.ims). The formats come from ``formats`` or, if
 not given, from the output path's suffix (.ome.zarr / .zarr or .ims); with both,
 the output path (without suffix) gets both suffixes. Both carry the provenance
-record (see ``spimprep_core.provenance``). ``run`` also keeps WORK's small files
-next to the output, in <output>_spimprep/ (see ``spimprep_core.runfiles``).
+record (see ``spimprep_core.provenance``). An OME-Zarr output can also be a
+``.ome.zarr.zip`` or a remote URL (``gs://.../a.ome.zarr``; written locally,
+then zipped or uploaded); the input of ``import`` and ``run`` can be a remote
+folder (downloaded to WORK/source first). ``run`` also keeps WORK's small files
+next to the output, in <output>_spimprep/ (see ``spimprep_core.runfiles``); with
+a remote output they stay in WORK.
 """
 
 from __future__ import annotations
@@ -45,6 +52,7 @@ from . import provenance, readstats
 from .config import n_workers
 from .io import imaris
 from .io import omezarr
+from .io import remote
 from .io.blaze import MEASUREMENT_INFO
 from .layout import TileLayout
 from .steps import flatfield as flatfield_step
@@ -114,8 +122,18 @@ def _copy_measurement_info(src_dir, work) -> None:
         shutil.copyfile(src, Path(work) / MEASUREMENT_INFO)
 
 
+def local_source(src_dir, work, cfg: dict):
+    """A remote source (gs://, s3://, ...) is downloaded to WORK/source first."""
+    if remote.is_remote(src_dir):
+        Path(work).mkdir(parents=True, exist_ok=True)
+        with events.step("download"), timed_step(work, "download"):
+            return remote.stage_source(str(src_dir), work, cfg)
+    return remote.local_path(src_dir)
+
+
 def run_import(src_dir, work, cfg: dict):
     _prepare(cfg, work)
+    src_dir = local_source(src_dir, work, cfg)
     _copy_measurement_info(src_dir, work)
     # a fresh import starts a new provenance record
     provenance.save(work, {"created": provenance.now()})
@@ -136,6 +154,7 @@ def run_import_overlapped(src_dir, work, cfg: dict):
     from .steps import overlap
 
     _prepare(cfg, work)
+    src_dir = local_source(src_dir, work, cfg)
     _copy_measurement_info(src_dir, work)
     provenance.save(work, {"created": provenance.now()})
     with events.step("import"), provenance.step(work, "import", cfg), timed_step(
@@ -211,7 +230,12 @@ def run_register(work, cfg: dict, pre=None):
 
 
 FORMATS = ("ome_zarr", "imaris")
-_SUFFIXES = {".ome.zarr": "ome_zarr", ".zarr": "ome_zarr", ".ims": "imaris"}
+_SUFFIXES = {
+    ".ome.zarr.zip": "ome_zarr",
+    ".ome.zarr": "ome_zarr",
+    ".zarr": "ome_zarr",
+    ".ims": "imaris",
+}
 FUSED_WORK_ZARR = "fused.ome.zarr"
 
 
@@ -225,6 +249,11 @@ def _split_suffix(path) -> tuple[Path, str | None]:
     return p, None
 
 
+def exported_output(out_path) -> bool:
+    """An OME-Zarr output that is fused locally first, then zipped or uploaded."""
+    return remote.is_remote(out_path) or remote.is_zip(out_path)
+
+
 def output_paths(out_path, formats=None) -> dict:
     """Output path per format, e.g. {"ome_zarr": a.ome.zarr, "imaris": a.ims}.
 
@@ -232,6 +261,12 @@ def output_paths(out_path, formats=None) -> dict:
     .ome.zarr). With formats, a path with that format's suffix is kept as given
     and the other formats get theirs.
     """
+    if exported_output(out_path):
+        if formats and set(formats) != {"ome_zarr"}:
+            raise ValueError(
+                f"{out_path}: a zipped or remote output can only be an OME-Zarr"
+            )
+        return {"ome_zarr": str(out_path)}
     stem, suffix = _split_suffix(out_path)
     if not formats:
         fmt = _SUFFIXES[suffix.lower()] if suffix else "ome_zarr"
@@ -298,7 +333,11 @@ def run_fuse(work, out_path, cfg: dict, formats=None) -> dict:
     WORK/fused.ome.zarr and is deleted once the .ims is written."""
     _prepare(cfg, work)
     paths = output_paths(out_path, formats)
-    zarr_out = paths.get("ome_zarr", Path(work) / FUSED_WORK_ZARR)
+    export_to = paths["ome_zarr"] if exported_output(out_path) else None
+    if export_to or "ome_zarr" not in paths:
+        zarr_out = Path(work) / FUSED_WORK_ZARR
+    else:
+        zarr_out = paths["ome_zarr"]
     outputs = {k: str(v) for k, v in paths.items()}
     started, t0 = provenance.now(), time.time()
     with events.step("fuse"), timed_step(work, "fuse"):
@@ -331,8 +370,22 @@ def run_fuse(work, out_path, cfg: dict, formats=None) -> dict:
         )
         if "ome_zarr" not in paths:
             shutil.rmtree(zarr_out, ignore_errors=True)
-    # where the outputs went (the QC report reads the fused image from there)
-    stats["outputs"] = {k: str(Path(v).resolve()) for k, v in paths.items()}
+    if export_to:
+        started, t0 = provenance.now(), time.time()
+        with events.step("export"), timed_step(work, "export"):
+            remote.export_ome_zarr(zarr_out, export_to)
+        stats["export_seconds"] = round(time.time() - t0, 1)
+        provenance.record_step(
+            work, "export", None, started, time.time() - t0, outputs=outputs
+        )
+    # where the outputs went (the QC report reads the fused image from there;
+    # for a zipped or uploaded output, the local copy in WORK)
+    stats["outputs"] = {
+        k: str(Path(v).resolve()) for k, v in paths.items() if not exported_output(v)
+    }
+    if export_to:
+        stats["outputs"]["exported"] = str(export_to)
+        stats["outputs"]["ome_zarr"] = str(Path(zarr_out).resolve())
     fs = Path(work) / "qc" / "fusionstats.json"
     fs.write_text(json.dumps(stats, indent=1))
     return stats
@@ -401,12 +454,14 @@ def convert_record(zarr_path, level=0) -> dict:
 
 def run_files_dir(out_path) -> Path:
     """Where `run` keeps the small files of the run (see runfiles)."""
-    stem, _ = _split_suffix(out_path)
+    stem, _ = _split_suffix(remote.local_path(out_path))
     return stem.with_name(stem.name + "_spimprep")
 
 
 def default_work_dir(out_path) -> Path:
-    stem, _ = _split_suffix(out_path)
+    if remote.is_remote(out_path):
+        raise ValueError(f"{out_path}: a remote output needs a work folder (--work)")
+    stem, _ = _split_suffix(remote.local_path(out_path))
     return stem.with_name(stem.name + "_work")
 
 
@@ -424,14 +479,22 @@ def run_all(
     from .runfiles import Reuse, RunFiles
 
     work = Path(work) if work else default_work_dir(out_path)
+    remote_source = remote.is_remote(src_dir)
+    if remote_source:
+        (work / TIMINGS_JSON).unlink(missing_ok=True)  # a fresh run
+    src_dir = local_source(src_dir, work, cfg)
     # checks the folder and the tiles, before anything is written
     saved = Reuse(reuse, src_dir, cfg) if reuse else None
-    files = RunFiles(work, run_files_dir(out_path), cfg)
+    if remote.is_remote(out_path):
+        files = RunFiles(work, None, cfg)  # they stay in WORK
+    else:
+        files = RunFiles(work, run_files_dir(out_path), cfg)
     if saved is not None:
         saved.load_into(work)
     t0 = time.time()
     timings = {}
-    (work / TIMINGS_JSON).unlink(missing_ok=True)  # a fresh run
+    if not remote_source:
+        (work / TIMINGS_JSON).unlink(missing_ok=True)  # a fresh run
     from .steps import overlap
 
     from .steps.import_tiles import import_mode
@@ -481,8 +544,13 @@ def run_all(
     steps.append(("fuse", lambda: run_fuse(work, out_path, cfg, formats)))
     qcfg = cfg.get("qc") or {}
     if qcfg.get("enabled", True):
-        report = default_report_path(out_path) if qcfg.get("report", True) else False
-        title = _split_suffix(out_path)[0].name
+        if not qcfg.get("report", True):
+            report = False
+        elif remote.is_remote(out_path):
+            report = None  # WORK/qc/report.html
+        else:
+            report = default_report_path(remote.local_path(out_path))
+        title = _split_suffix(str(out_path).rstrip("/"))[0].name
         steps.append(("qc", lambda: run_qc(work, report, cfg, title=title)))
     try:
         for name, fn in steps:

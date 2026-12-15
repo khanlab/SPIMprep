@@ -33,15 +33,16 @@ SM_ZARR="$OUT/snakemake/bids/sub-reg/micr/sub-reg_sample-brain_acq-blaze_SPIM.om
 (cd "$REPO" && pixi run -e default snakemake "$SM_ZARR" --cores "$CORES" --notemp \
   --configfile config/config.yml "$OUT/regression_config.yml")
 
-# standalone, same settings (the Snakemake pipeline always applies the
-# background-tile heuristic, so do the same here)
+# standalone, same settings (the Snakemake config translation keeps the former
+# Snakemake behaviour of always applying the background-tile heuristic, see
+# workflow/lib/spimprep_config.py, so do the same here)
 spimprep run "$BLAZE_DIR" "$OUT/standalone/out.ome.zarr" --work "$OUT/standalone/work" \
   --channels cFos GFAP YOPRO -j "$CORES" --fusion-backend numpy \
   --set registration.exclude_background_min_tiles=0
 
 export SPIMPREP_REGRESSION_SNAKEMAKE="$SM_ZARR"
 export SPIMPREP_REGRESSION_STANDALONE="$OUT/standalone/out.ome.zarr"
-export SPIMPREP_REGRESSION_SNAKEMAKE_AFFINES="$OUT/snakemake/work/sub-reg/micr/sub-reg_sample-brain_acq-blaze_desc-mvstitchedflatcorr_affines.npz"
+export SPIMPREP_REGRESSION_SNAKEMAKE_AFFINES="$OUT/snakemake/work/sub-reg/micr/sub-reg_sample-brain_acq-blaze_spimprep/affines.npz"
 export SPIMPREP_REGRESSION_STANDALONE_AFFINES="$OUT/standalone/work/affines.npz"
 python -m spimprep_core.compare "$SPIMPREP_REGRESSION_SNAKEMAKE" "$SPIMPREP_REGRESSION_STANDALONE"
 python -m pytest "$REPO/spimprep_core/tests/test_regression.py" --regression -v
