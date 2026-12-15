@@ -5,7 +5,8 @@ estimate is rough: it scales the uncompressed sizes by the compression measured
 on a whole brain (188 tiles x 3 channels, 1.11 TB of tiles):
 
 - work folder: raw.zarr was 0.43 x the tile bytes (flatcorr.zarr, written only
-  with ``flatfield.write_corrected``, another 0.48 x);
+  with ``flatfield.write_corrected``, another 0.48 x); nothing when the source
+  is on local storage (``import.mode`` auto, the default, reads it in place);
 - output: the fused volume (bounding box of the tiles, all channels, uint16)
   as OME-Zarr with its pyramid was 0.45 x its level-0 bytes; as .ims 0.56 x.
 """
@@ -36,15 +37,20 @@ def output_formats(output: str | None, formats) -> list[str]:
     return ["ome_zarr"]
 
 
-def estimate(layout, formats: list[str], write_corrected: bool = False) -> dict:
-    """Rough work and output bytes of a run on ``layout``."""
+def estimate(
+    layout, formats: list[str], write_corrected: bool = False, direct: bool = False
+) -> dict:
+    """Rough work and output bytes of a run on ``layout`` (direct: the source
+    is read in place, no raw.zarr)."""
     shape = np.array(layout.shape_zyx, float)
     spacing = layout.spacing()
     tile_bytes = layout.n_tiles * layout.n_channels * float(np.prod(shape)) * 2
     origins = layout.origins()
     extent = origins.max(0) - origins.min(0) + shape * spacing
     fused_bytes = float(np.prod(np.ceil(extent / spacing))) * layout.n_channels * 2
-    work = tile_bytes * (WORK_RATIO + (FLATCORR_RATIO if write_corrected else 0.0))
+    work = tile_bytes * (
+        (0.0 if direct else WORK_RATIO) + (FLATCORR_RATIO if write_corrected else 0.0)
+    )
     out = sum(fused_bytes * OUTPUT_RATIO[f] for f in formats)
     return {
         "work_bytes": int(work),
@@ -105,7 +111,10 @@ def check_acquisition(
     }
 
     fmts = output_formats(output, formats)
-    est = estimate(layout, fmts)
+    from ..steps.overlap import is_network_path
+
+    # as import.mode auto (the default): in place when the source is local
+    est = estimate(layout, fmts, direct=is_network_path(input_dir) is False)
     if output:
         out_dir = os.path.dirname(os.path.abspath(output))
         if os.path.exists(output):

@@ -156,9 +156,9 @@ class CachedTileReader:
     def _array(self):
         arr = _CACHE["arrays"].get(self.source)
         if arr is None:
-            import zarr
+            from ..tiles import open_raw
 
-            arr = _CACHE["arrays"][self.source] = zarr.open_array(self.source, mode="r")
+            arr = _CACHE["arrays"][self.source] = open_raw(self.source)
         return arr
 
     def _read(self, sl):

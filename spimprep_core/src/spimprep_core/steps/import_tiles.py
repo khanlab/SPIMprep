@@ -6,12 +6,18 @@ reads are in flight at once, processed by a process pool. The array is sharded:
 task) of thin chunks (import.chunk_z planes), so both the random z-planes of the
 flatfield fit and the 3D blocks of registration and fusion read little more
 than they need.
+
+With import.mode direct there is no copy: the import writes WORK/raw_tiff.json
+(io.tiff_tiles), which later steps read as the same array straight from the
+source TIFFs, and only reads every tile once for the per-tile statistics of
+qc/import.json (same values).
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import shutil
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,6 +29,7 @@ from .. import parallel
 from ..config import n_workers
 from ..io.blaze import read_blaze_layout
 from ..io.blaze_tif import BlazeTiff
+from ..io.tiff_tiles import RAW_TIFF, write_descriptor
 from ..layout import TileLayout
 from ..zarr_utils import create_array
 
@@ -40,7 +47,7 @@ def _init_worker(readers, out_path, rescale, z_slab, z_task):
 
 
 def _import_slab(i_tile: int, ic: int, z0: int) -> int:
-    if _W["out"] is None:  # open once per worker process
+    if _W["out"] is None and _W["out_path"]:  # open once per worker process
         _W["out"] = zarr.open_array(_W["out_path"], mode="r+")
     reader = _W["readers"][(i_tile, ic)]
     z1 = min(z0 + _W["z_task"], reader.nz)
@@ -54,7 +61,8 @@ def _import_slab(i_tile: int, ic: int, z0: int) -> int:
         if _W["rescale"] != 1.0:
             part = (part * np.float32(_W["rescale"])).astype(np.uint16)
         data[za - z0 : zb - z0] = part
-    _W["out"][i_tile, ic, z0:z1] = data
+    if _W["out_path"]:  # import.mode direct: statistics only
+        _W["out"][i_tile, ic, z0:z1] = data
     # per-slab statistics for the QC (empty or missing tiles)
     return (
         data.nbytes,
@@ -118,14 +126,43 @@ def open_stacks(paths: dict, n_threads: int = 32) -> dict:
     return dict(zip(keys, stacks))
 
 
+IMPORT_MODES = ("copy", "direct", "auto")
+
+
+def import_mode(cfg: dict, src_dir=None) -> str:
+    """import.mode as copy or direct. copy: the tiles are copied into
+    WORK/raw.zarr; direct: later steps read the source TIFFs in place
+    (WORK/raw_tiff.json); auto: direct when the source is on local storage,
+    copy when it is on network storage or the storage type is unknown."""
+    v = str((cfg.get("import") or {}).get("mode") or "auto").lower()
+    if v not in IMPORT_MODES:
+        raise ValueError(f"import.mode: {v!r} (one of {', '.join(IMPORT_MODES)})")
+    if v != "auto":
+        return v
+    from .overlap import is_network_path
+
+    net = is_network_path(src_dir) if src_dir is not None else None
+    mode = "direct" if net is False else "copy"
+    log.info(
+        "import.mode auto: source %s -> %s",
+        {True: "on network storage", False: "on local storage"}.get(
+            net, "storage type unknown"
+        ),
+        mode,
+    )
+    return mode
+
+
 @dataclass
 class ImportPlan:
     """An import ready to run: layout, opened source stacks, the created
-    raw.zarr and the pool initializer arguments of _import_slab."""
+    raw.zarr and the pool initializer arguments of _import_slab. out_path is
+    None with import.mode direct (nothing written; the tasks only compute the
+    statistics)."""
 
     layout: TileLayout
     readers: dict
-    out_path: str
+    out_path: str | None
     shard: tuple
     z_slab: int
     rescale: float
@@ -147,8 +184,10 @@ class ImportPlan:
         return [(t, c, z0) for z0 in zs for t in range(n_t) for c in range(n_c)]
 
 
-def plan_import(src_dir, work, cfg: dict) -> ImportPlan:
-    """Read the tile layout, open the source stacks and create WORK/raw.zarr."""
+def plan_import(src_dir, work, cfg: dict, mode: str | None = None) -> ImportPlan:
+    """Read the tile layout, open the source stacks and create WORK/raw.zarr
+    (mode copy) or write WORK/raw_tiff.json (mode direct). mode: as
+    import_mode(cfg, src_dir) if None."""
     icfg = cfg["import"]
     if icfg.get("format", "blaze") != "blaze":
         raise NotImplementedError(f"import format {icfg['format']!r}")
@@ -190,22 +229,42 @@ def plan_import(src_dir, work, cfg: dict) -> ImportPlan:
         if tuple(r.shape) != (nz, ny, nx):
             raise ValueError(f"{r.path}: shape {r.shape}, expected {(nz, ny, nx)}")
 
-    out_path = str(work / RAW_ZARR)
+    mode = mode or import_mode(cfg, src_dir)
     shard, chunk = raw_chunking(icfg, (nz, ny, nx))
-    create_array(
-        out_path,
-        shape=(layout.n_tiles, layout.n_channels, nz, ny, nx),
-        chunks=(1, 1) + chunk,
-        shards=(1, 1) + shard,
-    )
-    log.info("raw.zarr shards %s, chunks %s (zyx)", list(shard), list(chunk))
+    rescale = float(icfg.get("intensity_rescaling", 1.0))
+    raw_zarr, raw_tiff = work / RAW_ZARR, work / RAW_TIFF
+    if mode == "direct":
+        # a raw.zarr left by an earlier copy import would be read instead
+        shutil.rmtree(raw_zarr, ignore_errors=True)
+        write_descriptor(
+            raw_tiff, readers, layout.n_tiles, layout.n_channels, shard, chunk, rescale
+        )
+        log.info(
+            "import.mode direct: later steps read the source TIFFs in place (%s; "
+            "chunks %s, shards %s zyx, as raw.zarr); reading the tiles once for "
+            "the import statistics",
+            raw_tiff.name,
+            list(chunk),
+            list(shard),
+        )
+        out_path = None
+    else:
+        raw_tiff.unlink(missing_ok=True)
+        out_path = str(raw_zarr)
+        create_array(
+            out_path,
+            shape=(layout.n_tiles, layout.n_channels, nz, ny, nx),
+            chunks=(1, 1) + chunk,
+            shards=(1, 1) + shard,
+        )
+        log.info("raw.zarr shards %s, chunks %s (zyx)", list(shard), list(chunk))
     return ImportPlan(
         layout=layout,
         readers=readers,
         out_path=out_path,
         shard=shard,
         z_slab=int(icfg.get("z_slab", 32)),
-        rescale=float(icfg.get("intensity_rescaling", 1.0)),
+        rescale=rescale,
     )
 
 
@@ -213,14 +272,17 @@ def finish_import(work, layout: TileLayout, tasks, results, seconds: float) -> d
     """Log the import rate, save layout.json and qc/import.json."""
     work = Path(work)
     total = sum(r[0] for r in results) / 1e9
+    direct = (work / RAW_TIFF).exists()
     log.info(
-        "imported %.2f GB in %.1fs (%.2f GB/s)",
+        "%s %.2f GB in %.1fs (%.2f GB/s)",
+        "read (statistics only, import.mode direct)" if direct else "imported",
         total,
         seconds,
         total / max(seconds, 1e-9),
     )
     layout.save(work)
     qc = dict(tile_stats(layout, tasks, results), seconds=round(seconds, 1), gb=total)
+    qc["mode"] = "direct" if direct else "copy"
     (work / "qc").mkdir(exist_ok=True)
     (work / IMPORT_QC_JSON).write_text(json.dumps(qc, indent=1))
     return qc

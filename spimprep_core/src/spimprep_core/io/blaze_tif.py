@@ -218,6 +218,65 @@ class BlazeTiff:
         planes = planes[:, : self.plane_nbytes // self.dtype.itemsize]
         return planes.reshape((n,) + self.plane_shape)
 
+    def record(self) -> dict:
+        """What from_record needs to read this stack again without parsing its
+        header: path, shape, dtype and, on the fast path, the page layout."""
+        rec = {"path": self.path, "shape": list(self.shape), "dtype": self.dtype.str}
+        rec["fast"] = bool(self.fast)
+        if self.fast:
+            rec.update(offset0=int(self.offset0), stride=int(self.stride))
+        return rec
+
+    @classmethod
+    def from_record(cls, rec: dict) -> "BlazeTiff":
+        """A reader from record() (no file access)."""
+        self = cls.__new__(cls)
+        self.path = str(rec["path"])
+        self.shape = tuple(int(n) for n in rec["shape"])
+        self.nz, self.plane_shape = self.shape[0], self.shape[1:]
+        self.dtype = np.dtype(rec["dtype"])
+        self.plane_nbytes = int(np.prod(self.plane_shape)) * self.dtype.itemsize
+        self.fast = bool(rec.get("fast"))
+        if self.fast:
+            self.offset0, self.stride = int(rec["offset0"]), int(rec["stride"])
+        self._fh = None
+        return self
+
+    def read_rows(self, z0: int, z1: int, z_step: int, y0: int, y1: int):
+        """Planes z0, z0 + z_step, ... < z1, rows [y0, y1) (all columns), as a
+        (z, y, x) array: one read per plane (its rows are contiguous), or one
+        read of the whole run of planes when that reads less than twice the
+        bytes needed."""
+        zs = range(z0, min(z1, self.nz), z_step)
+        ny, nx = self.plane_shape
+        y0, y1 = max(0, y0), min(ny, y1)
+        out = np.empty((len(zs), max(0, y1 - y0), nx), self.dtype)
+        if not len(zs) or y1 <= y0:
+            return out
+        if not self.fast:
+            with tifffile.TiffFile(self.path, _multifile=False) as tf:
+                for k, z in enumerate(zs):
+                    out[k] = tf.pages[z].asarray()[y0:y1]
+            return out
+        row = nx * self.dtype.itemsize
+        need = len(zs) * (y1 - y0) * row
+        span = (zs[-1] - zs[0]) * self.stride + (y1 - y0) * row
+        if z_step == 1 and span < 2 * need:
+            # rows y0 of the first plane to y1 of the last, in one read
+            n = len(zs)
+            nbytes = (n - 1) * self.stride + (y1 - y0) * row
+            buf = np.empty(-(-(n * self.stride) // self.dtype.itemsize), self.dtype)
+            mv = memoryview(buf).cast("B")[:nbytes]
+            _read_exact(self.path, self._predicted_offset(zs[0]) + y0 * row, mv)
+            items = self.stride // self.dtype.itemsize
+            planes = buf[: n * items].reshape(n, items)[:, : (y1 - y0) * nx]
+            out[:] = planes.reshape(n, y1 - y0, nx)
+            return out
+        for k, z in enumerate(zs):
+            mv = memoryview(out[k]).cast("B")
+            _read_exact(self.path, self._predicted_offset(z) + y0 * row, mv)
+        return out
+
     def __getitem__(self, z):
         if isinstance(z, slice):
             z0, z1, step = z.indices(self.nz)
