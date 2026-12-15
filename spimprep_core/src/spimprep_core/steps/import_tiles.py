@@ -134,7 +134,7 @@ def import_mode(cfg: dict, src_dir=None) -> str:
     WORK/raw.zarr; direct: later steps read the source TIFFs in place
     (WORK/raw_tiff.json); auto: direct when the source is on local storage,
     copy when it is on network storage or the storage type is unknown."""
-    v = str((cfg.get("import") or {}).get("mode") or "copy").lower()
+    v = str((cfg.get("import") or {}).get("mode") or "auto").lower()
     if v not in IMPORT_MODES:
         raise ValueError(f"import.mode: {v!r} (one of {', '.join(IMPORT_MODES)})")
     if v != "auto":

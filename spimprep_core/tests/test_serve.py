@@ -423,7 +423,19 @@ def test_check_synthetic(helper, synthetic, tmp_path):
     assert a["channels"] == ["C00", "C01"]
     assert a["bytes"] > 0
     assert d["disk"]["formats"] == ["ome_zarr"]
-    assert 0 < d["disk"]["output_bytes"] and 0 < d["disk"]["work_bytes"]
+    assert 0 < d["disk"]["output_bytes"] and 0 <= d["disk"]["work_bytes"]
+
+
+def test_check_work_estimate(synthetic):
+    """The work folder needs raw.zarr (import.mode copy) unless the source is
+    read in place (direct: import.mode auto on local storage)."""
+    from spimprep_core.io.blaze import read_blaze_layout
+    from spimprep_core.serve.check import estimate
+
+    layout = read_blaze_layout(synthetic[0])
+    assert estimate(layout, ["ome_zarr"])["work_bytes"] > 0
+    assert estimate(layout, ["ome_zarr"], direct=True)["work_bytes"] == 0
+    assert estimate(layout, ["ome_zarr"], True, direct=True)["work_bytes"] > 0
 
 
 def test_check_channels_and_formats(helper, synthetic):

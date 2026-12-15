@@ -156,7 +156,7 @@ def test_import_mode_auto(monkeypatch, make_cfg):
     for net, mode in ((True, "copy"), (False, "direct"), (None, "copy")):
         monkeypatch.setattr(overlap, "is_network_path", lambda p, net=net: net)
         assert import_mode(cfg, "/x") == mode
-    assert import_mode(make_cfg(), "/x") == "copy"
+    assert import_mode(make_cfg(), "/x") == "copy"  # tests pin copy
     with pytest.raises(ValueError):
         import_mode(make_cfg(**{"import.mode": "nope"}))
 
