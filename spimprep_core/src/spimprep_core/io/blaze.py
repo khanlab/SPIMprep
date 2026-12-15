@@ -6,7 +6,7 @@ single-channel z-stack per tile and channel. Stage positions (micrometres) come
 from the ``TileConfiguration`` custom attribute, one line per file:
 ``<filename>;;(x, y[, channel])``.
 
-Conventions (same as the Snakemake pipeline): tiles are numbered over
+Conventions (those of the former Snakemake import, kept so outputs match): tiles are numbered over
 product(tiles_x, tiles_y); the world origin of a tile is (z, y, x) =
 (0, -stage_y, stage_x).
 """

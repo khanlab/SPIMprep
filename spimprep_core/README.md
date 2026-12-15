@@ -5,7 +5,9 @@ OME-TIFF z-stack per tile and channel) into a flatfield-corrected, stitched,
 multiscale OME-Zarr and/or Imaris (`.ims`) file on a single computer. It needs no Snakemake, cluster or
 cloud storage, and runs on Linux, macOS and Windows.
 
-It uses the same methods as the Snakemake pipeline in this repository:
+The Snakemake pipeline in this repository runs the same package for Blaze
+acquisitions (one rule per `spimprep` step, see `workflow/rules/spimprep.smk`),
+so there is one implementation of these steps:
 
 1. **import**: fast parallel reads of the Blaze z-stacks into a tile zarr.
 2. **flatfield**: BaSiC (BaSiCPy 2) fit per channel, then applied to every tile.
@@ -393,6 +395,18 @@ with `--set registration.backend=name`.
 - Blaze tiles are read with one sequential read per z-slab: `os.preadv` where
   available, seek + readinto on Windows.
 
+## Cloud storage and zipped output
+
+The input of `spimprep import` / `spimprep run` can be a `gs://` or `s3://`
+folder: the Blaze z-stacks of the selected tiles are downloaded into
+`WORK/source` first (an interrupted download resumes), then imported from there.
+The OME-Zarr output can be a `gs://` / `s3://` URL or end in `.ome.zarr.zip`:
+fusion writes `WORK/fused.ome.zarr`, which is then uploaded or zipped (stored,
+not recompressed) and kept in the work folder for the QC report. Install the
+filesystem package for the protocol (`pip install "spimprep-core[remote]"`:
+gcsfs, s3fs); credentials come from the usual places
+(`GOOGLE_APPLICATION_CREDENTIALS`, `AWS_PROFILE`, ...).
+
 ## Not supported yet
 
 - Blaze per-plane files (`..._xyz-Table Z####.ome.tif`).
@@ -404,7 +418,7 @@ with `--set registration.backend=name`.
 ```
 pip install -e "spimprep_core[test]"
 pytest spimprep_core/tests                 # synthetic data, ~2 min
-spimprep_core/tests/regression/run_regression.sh BLAZE_DIR OUT_DIR   # vs Snakemake
+spimprep_core/tests/regression/run_regression.sh BLAZE_DIR OUT_DIR   # Snakemake vs spimprep run
 ```
 
 `python -m spimprep_core.testing` writes synthetic Blaze data

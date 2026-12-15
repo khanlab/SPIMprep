@@ -1,16 +1,16 @@
 # Imaris (.ims) output validation
 
-Scripts for checking `workflow/lib/ims_writer.py` and the stitched output against
+Scripts for checking the `.ims` writer (`spimprep_core/src/spimprep_core/io/imaris.py`, `spimprep convert`) and the stitched output against
 reference (ImarisConvert) `.ims` files.
 
 ## 1. Writer vs ImarisConvert (bit-exact, small)
 
 Take level 3 of an ImarisConvert file, write it as an OME-Zarr, convert it with
-`ims_writer.py`, and compare our levels 0-4 with the reference levels 3-7:
+`spimprep convert`, and compare our levels 0-4 with the reference levels 3-7:
 
 ```bash
 python -I make_ref_zarr.py REF.ims /tmp/ref_l3.ome.zarr
-python ../../workflow/lib/ims_writer.py /tmp/ref_l3.ome.zarr /tmp/ours_l3.ims
+spimprep convert /tmp/ref_l3.ome.zarr /tmp/ours_l3.ims
 python -I compare_ims.py /tmp/ours_l3.ims REF.ims 3   # -> ALL OK
 ```
 

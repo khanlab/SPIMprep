@@ -3,6 +3,7 @@ import tarfile
 from snakebids import bids as _bids
 from upath import UPath as Path
 from lib.cloud_io import is_remote, is_remote_gcs
+from lib import spimprep_config
 
 
 def bids(root, *args, **kwargs):
@@ -83,27 +84,6 @@ def get_extension_ome_zarr():
             return "ome.zarr"
 
 
-def get_fusion_input_desc():
-    return "flatcorr" if config["basic_flatfield_corr"]["enabled"] else "raw"
-
-
-def get_tile_gains_input(wildcards):
-    """tile gains for fusion (empty if intensity normalisation is disabled)"""
-    if not config.get("intensity_normalization", {}).get("enabled", False):
-        return {}
-    return {
-        "gains": bids(
-            root=work,
-            subject="{subject}",
-            datatype="micr",
-            sample="{sample}",
-            acq="{acq}",
-            desc="mvstitched{desc}".format(desc=get_fusion_input_desc()),
-            suffix="tilegains.npz",
-        ).format(**wildcards)
-    }
-
-
 # GPU / CPU mode
 def use_gpu():
     """config gpu: auto (GPU if cupy is installed in this environment, i.e.
@@ -117,21 +97,16 @@ def use_gpu():
 
 
 def get_basic_device():
-    device = config["basic_flatfield_corr"].get("device", "auto")
-    if device == "auto":
-        return "cuda" if use_gpu() else "cpu"
-    return device
+    return spimprep_config.flatfield_device(config, use_gpu())
 
 
 def get_fusion_backend():
-    backend = config["multiview_stitcher"]["fusion"].get("backend", "auto")
-    if backend == "auto":
-        return "cupy" if use_gpu() else "numpy"
-    return backend
+    return spimprep_config.fusion_backend(config, use_gpu())
 
 
 def get_fusion_n_workers(wildcards, threads):
-    n = config["multiview_stitcher"]["fusion"].get("n_workers", "auto")
+    fusion = config.get("multiview_stitcher", {}).get("fusion", {})
+    n = fusion.get("n_workers", "auto")
     if n == "auto":
         # GPU: limited by GPU memory (~0.5 GB per block worker on a 46 GB L40S);
         # CPU: one worker per core
@@ -150,9 +125,10 @@ def by_fusion_backend(gpu_value, cpu_value):
 
 
 def get_fusion_mem_mb(wildcards, threads):
-    """GPU (32 workers): 17 GB PSS measured. CPU: 162 GB PSS with 128 workers."""
+    """GPU (32 workers): the per-worker chunk caches (~2 GB each) fill a 128 GB
+    request on a whole brain. CPU (no cache): 162 GB PSS with 128 workers."""
     if get_fusion_backend() == "cupy":
-        return 64000
+        return 128000
     return 32000 + 1500 * get_fusion_n_workers(wildcards, threads)
 
 
@@ -172,28 +148,9 @@ def get_output_formats():
     return formats
 
 
-def fusion_to_work():
-    """With imaris output, multiview-stitcher fusion writes its OME-Zarr to the
-    work dir (node-local scratch); the .ims and (optionally) the final OME-Zarr
-    are then written from it."""
-    return "imaris" in get_output_formats()
-
-
 def acq_has_imaris_output(acq):
     """.ims output is only produced on the Blaze (multiview-stitcher) path."""
     return "imaris" in get_output_formats() and "blaze" in acq
-
-
-def get_fused_ome_zarr_work():
-    return _bids(
-        root=work,
-        subject="{subject}",
-        datatype="micr",
-        sample="{sample}",
-        acq="{acq}",
-        desc="fused",
-        suffix="SPIM.ome.zarr",
-    )
 
 
 def get_imaris_channel_colors(wildcards):
@@ -206,33 +163,94 @@ def get_imaris_channel_colors(wildcards):
     return None
 
 
-def get_stitching_qc_inputs(wildcards):
-    """per-step QC outputs and intermediates read by the stitching QC report"""
-    desc = get_fusion_input_desc()
-    inputs = {
-        "metadata_json": rules.copy_blaze_metadata.output.metadata_json,
-        "channel_json": rules.score_overlap_channels.output.json,
-        "affines": rules.mvstitcher_registration.output.affines,
-    }
-    if not is_remote(config["root"]):
-        # fused OME-Zarr for the overview images (skipped for remote outputs)
-        inputs["fused"] = rules.mvstitcher_fusion.output.zarr
-        if stitching_qc_opts().get("seams", {}).get("unregistered", True):
-            # tiles (and gains) to fuse the seam crops without registration
-            inputs["tiles_zarr"] = rules.mvstitcher_fusion.input.zarr
-            inputs.update(get_tile_gains_input(wildcards))
-    if config["basic_flatfield_corr"]["enabled"]:
-        inputs["model_dirs"] = expand(
-            rules.fit_basic_flatfield_corr.output.model_dir,
-            stain=get_stains(wildcards),
-            allow_missing=True,
-        )
-    if config.get("intensity_normalization", {}).get("enabled", False):
-        inputs["gains_qc"] = rules.estimate_tile_gains.output.qc
-    fill = lambda f: strip_wildcard_constraints(str(f)).format(desc=desc, **wildcards)
+# spimprep steps (Blaze)
+def spimprep_work(acq="{acq}"):
+    """the spimprep work folder of a sample (node-local `work`)"""
+    return _bids(
+        root=work,
+        subject="{subject}",
+        datatype="micr",
+        sample="{sample}",
+        acq=acq,
+        suffix="spimprep",
+    )
+
+
+def spimprep_file(name):
+    """a file next to the work folder (settings, step markers)"""
+    return spimprep_work() + "." + name
+
+
+def get_spimprep_settings(wildcards):
+    return spimprep_config.core_config(config, get_stains(wildcards), use_gpu())
+
+
+def get_spimprep_source(wildcards):
+    """local folder (or extracted tar), or a gs:// URL (downloaded by spimprep)"""
+    if sample_is_remote(wildcards):
+        return get_sample_path_gs(wildcards)
+    return get_input_sample(wildcards)
+
+
+def get_spimprep_source_input(wildcards):
+    if sample_is_remote(wildcards):
+        return {"creds": os.path.expanduser(config["remote_creds"])}
+    return {"sample": get_input_sample(wildcards)}
+
+
+def spimprep_env(wildcards, input):
+    """credentials for gs:// sources and outputs (gcsfs)"""
+    if "creds" in input.keys():
+        return f"GOOGLE_APPLICATION_CREDENTIALS={input.creds} "
+    return ""
+
+
+def fused_in_work():
+    """the fused OME-Zarr stays in the work folder (WORK/fused.ome.zarr) unless
+    it is written as a plain folder to a local root"""
+    return (
+        "ome_zarr" not in get_output_formats()
+        or is_remote(config["root"])
+        or config["use_zipstore"]
+    )
+
+
+def get_spimprep_fuse_output():
+    out = {"done": temp(touch(spimprep_file("fused.done")), group_jobs=True)}
+    if "ome_zarr" in get_output_formats():
+        out.update(get_output_ome_zarr("blaze"))
+    return out
+
+
+def get_spimprep_fuse_target(wildcards, output):
+    """where `spimprep fuse` writes: the work folder (Imaris only), the s3/gcs
+    URI (uploaded from the work folder), or the output (folder or .zip)"""
+    if "ome_zarr" not in get_output_formats():
+        return os.path.join(spimprep_work().format(**wildcards), "fused.ome.zarr")
+    if is_remote(config["root"]) and not config["use_zipstore"]:
+        return get_output_ome_zarr_uri().format(**wildcards)
+    return output.zarr
+
+
+def get_fused_zarr_path(wildcards):
+    if fused_in_work():
+        return os.path.join(spimprep_work().format(**wildcards), "fused.ome.zarr")
+    return _bids(
+        root=root,
+        subject="{subject}",
+        datatype="micr",
+        sample="{sample}",
+        acq="{acq}",
+        suffix="SPIM.ome.zarr",
+    ).format(**wildcards)
+
+
+def get_fused_input(wildcards):
+    """the work folder and the end of fusion (the fused image itself is read
+    from get_fused_zarr_path)"""
     return {
-        k: [fill(f) for f in v] if isinstance(v, list) else fill(v)
-        for k, v in inputs.items()
+        "work": spimprep_work().format(**wildcards),
+        "fused": spimprep_file("fused.done").format(**wildcards),
     }
 
 
@@ -312,21 +330,6 @@ def get_target_extensions(acq):
     return exts
 
 
-def get_all_subj_html(wildcards):
-    htmls = []
-
-    for i in range(len(samples)):
-        html = "{root}/qc/sub-{subject}_sample-{sample}_acq-{acq}/subject.html".format(
-            root=root,
-            subject=samples.loc[i, "subject"],
-            sample=samples.loc[i, "sample"],
-            acq=samples.loc[i, "acq"],
-        )
-        htmls.append(remote_file(html))
-
-    return htmls
-
-
 def get_bids_toplevel_targets():
     targets = []
     targets.append(bids_toplevel(root, "README.md"))
@@ -336,14 +339,6 @@ def get_bids_toplevel_targets():
     targets.append(bids_toplevel(resampled, "dataset_description.json"))
     if "imaris" in get_output_formats():
         targets.append(bids_toplevel(root, ".bidsignore"))
-    return targets
-
-
-def get_qc_targets():
-    targets = []
-    if config["report"]["create_report"]:
-        targets.append(remote_file(Path(root) / "qc" / "qc_report.html"))
-        targets.append(remote_file(Path(root) / "qc" / "README.md"))
     return targets
 
 
@@ -514,10 +509,20 @@ def get_output_ome_zarr(acq_type):
             }
 
 
+def get_ome_zarr_to_nii_input(wildcards):
+    if "blaze" in wildcards.acq:
+        return get_fused_input(wildcards)
+    return {"zarr": get_input_ome_zarr_to_nii(wildcards)}
+
+
+def get_ome_zarr_to_nii_path(wildcards, input):
+    if "blaze" in wildcards.acq:
+        return get_fused_zarr_path(wildcards)
+    return input.zarr
+
+
 def get_input_ome_zarr_to_nii(wildcards):
-    """input function for ome_zarr_to_nii"""
-    if fusion_to_work() and "blaze" in wildcards.acq:
-        return get_fused_ome_zarr_work().format(**wildcards)
+    """input function for ome_zarr_to_nii (other than Blaze)"""
     if is_remote(root):
         if config["use_zipstore"]:
             return bids(
