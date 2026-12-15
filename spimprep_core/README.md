@@ -46,7 +46,8 @@ On Linux, PyPI's torch includes CUDA (several GB). For a smaller CPU-only
 install, add `--extra-index-url https://download.pytorch.org/whl/cpu` (pip) or
 `--index https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match`
 (uv). For GPU fusion on Linux with an NVIDIA GPU, install the `gpu` extra
-(`spimprep-core[gpu]`, which adds cupy).
+(`spimprep-core[gpu]`, which adds cupy). For the GPU on Windows, see
+[GPU on Windows](#gpu-on-windows).
 
 ### Pinned versions (recommended)
 
@@ -65,6 +66,38 @@ uv tool install --python 3.12 ^
 (`^` continues a line in the Windows command prompt; use `` ` `` in PowerShell
 and `\` on macOS/Linux.) `uv tool upgrade spimprep-core` does not change a
 pinned install; run the command again with the new tag instead.
+
+### GPU on Windows
+
+On Windows, PyPI's torch is CPU-only and the default install has no cupy, so
+flatfield correction and fusion run on the CPU. For an NVIDIA GPU:
+
+1. Install the [NVIDIA CUDA Toolkit](https://developer.nvidia.com/cuda-toolkit-archive),
+   latest **12.8.x** (not 13: cupy-cuda12x needs CUDA 12). cupy finds the CUDA
+   libraries (e.g. NVRTC) through the toolkit's `CUDA_PATH`. Check the driver
+   with `nvidia-smi`; it must support CUDA 12.x.
+2. Install spimprep with the `gpu` extra and a CUDA build of torch from
+   PyTorch's index (Command Prompt; use `` ` `` instead of `^` in PowerShell):
+
+   ```
+   uv tool install --python 3.12 --reinstall ^
+     --index https://download.pytorch.org/whl/cu124 --index-strategy unsafe-best-match ^
+     --with "torch==2.6.0+cu124" ^
+     "spimprep-core[gpu]==0.1.1"
+   ```
+
+   Pin torch with its `+cu124` suffix: with `unsafe-best-match`, uv would
+   otherwise take the newer, CPU-only torch from PyPI. Use the latest
+   spimprep-core version in place of `0.1.1`. Git is not needed.
+3. Check that both GPU libraries work (PowerShell):
+
+   ```
+   & "$(uv tool dir)\spimprep-core\Scripts\python.exe" -c "import torch, cupy; print(torch.cuda.is_available()); print(cupy.arange(10).sum())"
+   ```
+
+   This prints `True` and `45`; the cupy line compiles a kernel, so it fails
+   if the CUDA Toolkit is missing. Add `--fusion-backend cupy` to a run to
+   make it fail rather than fall back to the CPU.
 
 ### Container (Linux, GPU)
 
