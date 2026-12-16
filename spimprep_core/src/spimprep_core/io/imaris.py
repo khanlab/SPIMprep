@@ -97,8 +97,10 @@ def pyramid_shapes(shape_zyx, voxel_size_zyx, chunks=IMS_CHUNKS):
     shapes = [tuple(int(s) for s in shape_zyx)]
     halved = [(False, False, False)]
     vs = [float(v) for v in voxel_size_zyx]
-    chunk_vol = int(np.prod(chunks))
-    while int(np.prod(shapes[-1])) > chunk_vol:
+    # math.prod on Python ints: np.prod counts in int32 on Windows with
+    # numpy < 2, which wraps for volumes over 2**31 voxels (no pyramid)
+    chunk_vol = math.prod(int(c) for c in chunks)
+    while math.prod(shapes[-1]) > chunk_vol:
         cur = shapes[-1]
         min_vs = min(v for v, n in zip(vs, cur) if n > 1)
         h = tuple(n > 1 and v < 2 * min_vs for v, n in zip(vs, cur))
@@ -492,7 +494,7 @@ def zarr_to_ims(
     padded0 = padded_shape(shape)
     slab_shape = (slab_z, padded0[1], padded0[2])
     method = parallel.mp_context(start_method).get_start_method()
-    shm = _SlabBuffer(int(np.prod(slab_shape)) * 2, method)
+    shm = _SlabBuffer(math.prod(int(n) for n in slab_shape) * 2, method)
     _FORK_BUF["buf"] = shm.buf
     slab = np.ndarray(slab_shape, dtype=np.uint16, buffer=shm.buf)
     hists = np.zeros((n_chan, len(shapes), 65536), dtype=np.int64)

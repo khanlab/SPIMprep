@@ -205,3 +205,26 @@ def test_imaris_channel_colors(make_cfg):
     assert pipeline.imaris_channel_colors(["Abeta", "PI"], cfg) == ["00FF00", "FFFFFF"]
     # one channel without a mapping: Imaris default colours for all
     assert pipeline.imaris_channel_colors(["Abeta", "Lectin"], cfg) is None
+
+
+def test_pyramid_shapes_large_volume(monkeypatch):
+    """> 2**31 voxels: np.prod counts in int32 on Windows with numpy < 2 and
+    wrapped negative, so only level 0 was written (Imaris hung on open).
+    Emulate that np.prod here so the check also bites on Linux."""
+    real_prod = np.prod
+
+    def prod_int32(a, *args, **kw):
+        return real_prod(a, *args, **{"dtype": np.int32, **kw})
+
+    monkeypatch.setattr(np, "prod", prod_int32)
+    shape = (2463, 2560, 1142)
+    shapes, halved = imaris.pyramid_shapes(shape, (2.757, 1.625, 1.625))
+    assert shapes == [
+        (2463, 2560, 1142),
+        (1231, 1280, 571),
+        (615, 640, 285),
+        (307, 320, 142),
+        (153, 160, 71),
+        (76, 80, 35),
+    ]
+    assert halved[1:] == [(True, True, True)] * 5
