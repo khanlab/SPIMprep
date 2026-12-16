@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import itertools
 import logging
+import math
 import subprocess
 import sys
 import time
@@ -706,7 +707,7 @@ class MultiviewStitcherBackend(StitchBackend):
                 state["executor"].shutdown()
         elapsed = time.time() - t0
         shape = [int(osp["shape"][d]) for d in ("z", "y", "x")]
-        n_vox = int(len(tiles.channels) * np.prod(shape))
+        n_vox = len(tiles.channels) * math.prod(shape)
         stats = {
             "method": method,
             "device_correction": bool(

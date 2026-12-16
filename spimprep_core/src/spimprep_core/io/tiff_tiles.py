@@ -19,6 +19,7 @@ io.blaze_tif.
 from __future__ import annotations
 
 import json
+import math
 import os
 from pathlib import Path
 
@@ -122,7 +123,7 @@ class TiffTiles:
         return bad
 
     def nbytes_source(self) -> int:
-        return int(np.prod(self.shape)) * self.dtype.itemsize
+        return math.prod(int(n) for n in self.shape) * self.dtype.itemsize
 
     def _convert(self, x: np.ndarray) -> np.ndarray:
         # as import_tiles._import_slab: (x * rescale) -> uint16, else as is
