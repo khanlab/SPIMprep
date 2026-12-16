@@ -5,10 +5,16 @@ on:
     paths:
       - "spimprep_core/**"
       - ".github/workflows/spimprep_core.yml"
+      # the Snakemake config translation is tested here (test_snakemake_config.py)
+      - "workflow/lib/spimprep_config.py"
+      - "config/config.yml"
   pull_request:
     paths:
       - "spimprep_core/**"
       - ".github/workflows/spimprep_core.yml"
+      # the Snakemake config translation is tested here (test_snakemake_config.py)
+      - "workflow/lib/spimprep_config.py"
+      - "config/config.yml"
   workflow_dispatch:
     inputs:
       site_ref:

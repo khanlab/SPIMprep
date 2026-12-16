@@ -4,8 +4,8 @@ Sections: automatic checks (summary.json), step timings, channel selection,
 flatfield models (BaSiC), registration (corrections, pair qualities and
 residuals), per-tile intensity gains, fused overview (z maximum projection)
 and full-resolution seam crops. Charts are inline SVG with hover tooltips and
-data tables; images are embedded. Ported from the Snakemake pipeline's
-workflow/scripts/stitching_qc_report.py.
+data tables; images are embedded. The Snakemake pipeline
+runs it too (rule spimprep_qc).
 """
 
 from __future__ import annotations

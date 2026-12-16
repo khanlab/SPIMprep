@@ -10,20 +10,20 @@ use_zipstore: False #if True, produce SPIM.ome.zarr.zip instead of SPIM.ome.zarr
 
 # final output formats: any of ome_zarr, imaris
 #  - imaris (.ims, HDF5, same layout as ImarisConvert) is produced for the Blaze
-#    (multiview-stitcher) path only; fusion then writes its OME-Zarr to `work`
-#    (use node-local scratch) and the .ims is written from it
-#  - with [imaris] only, the fused OME-Zarr is temporary; add ome_zarr to keep it
-#    (copied to root, or zipped with use_zipstore)
+#    path only, from the fused OME-Zarr (`spimprep convert`)
+#  - with [imaris] only, the fused OME-Zarr stays in `work` (use node-local
+#    scratch) and is removed with it; add ome_zarr to keep it in root
 output_formats:
   - ome_zarr
 
 imaris:
   n_workers: 32 # processes reading + compressing the full-resolution level
   slab_z: 256 # z-planes per pass (multiple of 64); memory ~ slab_z * Y * X * 2 bytes
-  stage_locally: True # write the .ims in work (local disk), then copy to root. AS296F1 in the pipeline (fused zarr on /tmp): 20.5 min + 24.6 min copy = 45 min staged vs 51 min written directly to NFS; standalone from a zarr on NFS, direct was faster (47 vs 54 min)
+  stage_locally: True # write the .ims in the sample's work folder (local disk), then copy to root. AS296F1 in the pipeline (fused zarr on /tmp): 20.5 min + 24.6 min copy = 45 min staged vs 51 min written directly to NFS; standalone from a zarr on NFS, direct was faster (47 vs 54 min)
 
 # node-local disk (GB) requested from slurm for each subject's preproc group job when
-# `work` is node-local (raw + flatfield-corrected zarrs, fused OME-Zarr, staged .ims);
+# `work` is node-local (the spimprep work folder: imported tiles, fused OME-Zarr
+# with imaris-only / zipped / s3-gcs outputs, staged .ims);
 # empty to not request any
 work_disk_gb: 2500
 
@@ -33,14 +33,19 @@ work_disk_gb: 2500
 gpu: auto
 
 
+# Blaze acquisitions (acq containing "blaze") are imported, flatfield-corrected,
+# registered and fused by the `spimprep` steps (spimprep_core, in this repo;
+# rules in workflow/rules/spimprep.smk). The settings below are translated to
+# spimprep_core's (see workflow/lib/spimprep_config.py); anything else can be set
+# in the `spimprep_core:` block at the end. Only tiled z-stacks (one file per tile
+# and channel) are supported.
 #import wildcards:  tilex, tiley, channel, zslice (and prefix - unused)
 import_blaze:
   raw_tif_pattern: "{prefix}_Blaze[{tilex} x {tiley}]_C{channel}_xyz-Table Z{zslice}.ome.tif"
   raw_tif_pattern_zstack:  "{prefix}_Blaze[{tilex} x {tiley}]_C{channel}.ome.tif"
   raw_tif_pattern_notile:  "{prefix}_Blaze_C{channel}_xyz-Table Z{zslice}.ome.tif"
-  use_fast_reader: True # direct parallel slab reads of z-stack tifs (blaze_tif_to_zarr), instead of bioformats2raw
-  z_slab: 32 # number of z-planes per read with the fast reader
-  threads: 64 # threads for fast reader (I/O bound)
+  z_slab: 32 # number of z-planes per read
+  threads: 64 # cores for the import (I/O bound)
   subset_tiles_x: # optional list of tile indices (first index in filename) to import, e.g. for testing
   subset_tiles_y: # optional list of tile indices (second index in filename)
   intensity_rescaling: 0.5 #raw images seem to be at the upper end of uint16 (over-saturated) -- causes wrapping issues when adjusting with flatfield correction etc. this rescales the raw data as it imports it..
@@ -57,7 +62,10 @@ basic_flatfield_corr:
   max_n_images: 5000
   device: auto # BaSiCPy>=2 (pytorch) device: auto (cuda if available), cuda or cpu
   downsample: 4 # block-average sampled planes by this factor before fitting
-  out_chunks: [256, 256, 256] # zyx chunks of flatfield-corrected zarr (used as input for fusion)
+  # the profiles are applied as the tiles are read (no corrected copy); True:
+  # write the corrected tiles to the work folder and read those
+  write_corrected: False
+  out_chunks: [256, 256, 256] # zyx chunks of the corrected tiles (write_corrected)
   # BaSiCPy options, chosen with testing/basic_eval on two brains (AS296F1, AS70F5;
   # registered tile-overlap mismatch on held-out planes). After per-tile gain
   # equalisation all settings give about the same seam mismatch; the darkfield
@@ -118,7 +126,6 @@ multiview_stitcher:
   fusion:
     backend: auto # auto (from `gpu`), cupy (GPU) or numpy (CPU)
     n_workers: auto # output blocks fused concurrently; auto: 32 on GPU (~0.5GB GPU mem each; 64 OOMs on 46GB L40S), one per core on CPU
-    pool: processes # processes or threads (threads do not scale: zarr-python 3 I/O is serialised per process)
     output_chunksize: 
       t: 1
       c: 1
@@ -126,17 +133,10 @@ multiview_stitcher:
       y: 256
       x: 256
 
-  fuse_dataset:
-    block_size_x: 256 # for storage
-    block_size_y: 256
-    block_size_z: 8
-    block_size_factor_x: 1 #e.g. 2 will use 2*block_size for computation
-    block_size_factor_y: 1
-    block_size_factor_z: 32
-
+# OME-Zarr settings: omero_metadata applies to all outputs; downsampling,
+# max_downsampling_layers, rechunk_size and scaling_method to the prestitched and
+# Imaris inputs (the Blaze fusion writes its own pyramid)
 ome_zarr:
-  #desc: mvstitchedraw #stitchedflatcorr
-  desc: mvstitchedflatcorr
   downsampling: 1 # downsampling rate (default 1 for no downsampling)
   max_downsampling_layers: 5 # e.g. 4 levels: { 0: orig, 1: ds2, 2: ds4, 3: ds8, 4: ds16}
   rechunk_size: #z, y, x 
@@ -207,25 +207,15 @@ bids:
   readme_md: resources/bids_template_files/README.md
   samples_json: resources/bids_template_files/samples.json
     
-report:
-  create_report: True
-  flatfield_corrected:
-    slice_start: 0
-    slice_step: 50 # Shows every nth slice
-    colour_map: viridis
-  whole_slice_viewer:
-    slice_start: 0
-    slice_step: 50
-    colour_map: viridis
-  resources:
-    readme_md: resources/qc/README.md
-    vol_viewer_dir: resources/qc/volViewer
-    ff_html: resources/qc/ff_html_temp.html
-    report_html: resources/qc/qc_report_temp.html
-    subject_html: resources/qc/subject_html_temp.html
-    ws_html: resources/qc/ws_html_temp.html
-
-
 containers:
   spimprep: 'docker://khanlab/spimprep-deps:v0.1.1'
 
+# spimprep_core settings for the Blaze steps, in spimprep_core's own schema
+# (spimprep_core/src/spimprep_core/defaults.yaml, or `spimprep config`); applied
+# after the settings translated from the keys above, e.g.
+#   spimprep_core:
+#     registration:
+#       quality_threshold: 0.5
+#     fusion:
+#       chunk_cache_mb: 1024
+spimprep_core: {}

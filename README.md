@@ -97,6 +97,16 @@ Snakemake CLI options passed to run.py are also passed along when running the wo
 
 The `config/config.yml` can be edited to customize any workflow parameters.   
 
+Blaze acquisitions are processed by the `spimprep` steps of the `spimprep_core`
+package in this repository (installed in the pixi environments; rules in
+`workflow/rules/spimprep.smk`). The config keys for those steps
+(`import_blaze`, `basic_flatfield_corr`, `registration_channel`,
+`overlap_scoring`, `intensity_normalization`, `multiview_stitcher`,
+`stitching_qc`, the omero settings of `ome_zarr`, `imaris`) are translated to
+`spimprep_core` settings by `workflow/lib/spimprep_config.py`; any other
+`spimprep_core` setting can be given in the `spimprep_core:` block at the end of
+`config.yml` (see `spimprep_core/src/spimprep_core/defaults.yaml`).
+
 e.g. to disable flatfield correction, you can change:
 
 ```

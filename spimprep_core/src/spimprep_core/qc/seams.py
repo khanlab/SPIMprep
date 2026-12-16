@@ -1,6 +1,6 @@
 """Seams: full-resolution crops of the fused image around tile-pair overlaps,
 optionally next to the same box fused from the tiles at their stage positions
-(no registration). Ported from the Snakemake pipeline's stitching QC report."""
+(no registration). Ported from the former Snakemake stitching QC report."""
 
 from __future__ import annotations
 
