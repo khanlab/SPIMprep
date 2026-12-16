@@ -1,6 +1,7 @@
 """Fast unit tests: config, Blaze parsing and reading, gain solver."""
 
 import os
+import sys
 
 import numpy as np
 import pytest
@@ -403,3 +404,17 @@ def test_device_correct_matches_cpu(dark, gains):
     finally:
         tiles._PROFILES.pop(corr.key, None)
         _DEVICE.clear()  # device copies of the profiles (same key every case)
+
+
+def test_cap_workers_windows():
+    from spimprep_core import parallel
+
+    # Python's ProcessPoolExecutor refuses more than 61 workers on Windows
+    assert parallel.cap_workers(64, platform="win32") == 61
+    assert parallel.cap_workers(61, platform="win32") == 61
+    assert parallel.cap_workers(8, platform="win32") == 8
+    assert parallel.cap_workers(64, platform="linux") == 64
+    assert parallel.cap_workers(0, platform="linux") == 1
+    if sys.platform == "win32":
+        with parallel.pool(64) as ex:
+            assert ex._max_workers == 61
