@@ -58,7 +58,10 @@ def _common(p):
         help="set any config key, e.g. --set fusion.dispatch=per_task",
     )
     g.add_argument(
-        "-j", "--workers", type=int, help="worker processes (default: all cores)"
+        "-j",
+        "--workers",
+        type=int,
+        help="worker processes (default: all cores; at most 61 on Windows)",
     )
     g.add_argument(
         "--start-method",

@@ -70,6 +70,30 @@ def _spawned_worker_init(env: dict, payload: bytes) -> None:
         initializer(*initargs)
 
 
+# Windows: ProcessPoolExecutor waits on its workers with WaitForMultipleObjects
+# (at most 64 handles), so Python refuses more than 61 workers there
+# ("max_workers must be <= 61"), even on machines with more CPUs.
+WINDOWS_MAX_WORKERS = 61
+_capped_logged = False
+
+
+def cap_workers(n_workers: int, platform: str = sys.platform) -> int:
+    """n_workers, capped at the most processes a pool may have on this platform."""
+    global _capped_logged
+    n = max(1, int(n_workers))
+    if platform == "win32" and n > WINDOWS_MAX_WORKERS:
+        if not _capped_logged:
+            log.info(
+                "using %d worker processes instead of %d (the most Python allows on "
+                "Windows)",
+                WINDOWS_MAX_WORKERS,
+                n,
+            )
+            _capped_logged = True
+        return WINDOWS_MAX_WORKERS
+    return n
+
+
 def pool(
     n_workers: int,
     initializer=None,
@@ -85,7 +109,7 @@ def pool(
     worker_threads threads (None: no limit) unless the variables are set; the
     initializer and its arguments are pickled once, not once per worker.
     """
-    n_workers = max(1, int(n_workers))
+    n_workers = cap_workers(n_workers)
     ctx = mp_context(start_method)
     if ctx.get_start_method() != "fork":
         limit = worker_threads if n_workers > 1 else None
