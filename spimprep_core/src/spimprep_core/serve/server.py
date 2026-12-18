@@ -81,7 +81,9 @@ class HelperServer(ThreadingHTTPServer):
         self._gpus_lock = threading.Lock()
         self._update_thread = None
         super().__init__(("127.0.0.1", port), Handler)
-        self.runs = runs_mod.RunManager(state_dir(), cfg.get("max_runs", 1))
+        self.runs = runs_mod.RunManager(
+            state_dir(), cfg.get("max_runs", 1), queue_mode=cfg.get("queue", "auto")
+        )
         self.stopping = threading.Event()  # ends events streams on shutdown
         self.quit = threading.Event()  # set: serve_until_stopped returns
         self.updating = False
@@ -327,6 +329,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/fs": (("GET",), self._fs),
             "/api/check": (("POST",), self._check),
             "/api/runs": (("GET", "POST"), self._runs),
+            "/api/queue": (("GET", "POST"), self._queue),
             "/api/update": (("GET", "POST"), self._update),
         }
         m = _RUN_RE.match(path)
@@ -392,6 +395,9 @@ class Handler(BaseHTTPRequestHandler):
                 "gpus": gpus,
                 "roots": self.server.roots,
                 "max_runs": self.server.cfg.get("max_runs", 1),
+                "work_root": self.server.cfg.get("work_root"),
+                "clean_work": self.server.cfg.get("clean_work", False),
+                "queue": self.server.runs.queue_view(),
             }
         )
 
@@ -454,7 +460,7 @@ class Handler(BaseHTTPRequestHandler):
     def _runs(self, query) -> None:
         mgr = self.server.runs
         if self.command == "GET":
-            return self._send_json({"runs": mgr.list()})
+            return self._send_json({"runs": mgr.list(), "queue": mgr.queue_view()})
         req = self._body()
 
         def check(input_dir, output, work, formats, channels):
@@ -462,7 +468,13 @@ class Handler(BaseHTTPRequestHandler):
                 input_dir, output=output, work=work, formats=formats, channels=channels
             )
 
-        prepared = runs_mod.prepare(req, self.server.roots, check)
+        cfg = self.server.cfg
+        prepared = runs_mod.prepare(
+            req,
+            self.server.roots,
+            check,
+            {"work_root": cfg.get("work_root"), "clean_work": cfg.get("clean_work")},
+        )
         with self.server.submit_lock:
             if self.server.updating:
                 raise HttpError(
@@ -471,6 +483,22 @@ class Handler(BaseHTTPRequestHandler):
             run = mgr.submit(prepared)
         self.server.recent.add(prepared["input"])
         self._send_json(run, 201)
+
+    def _queue(self, query) -> None:
+        mgr = self.server.runs
+        if self.command == "GET":
+            return self._send_json(mgr.queue_view())
+        req = self._body()
+        paused = req.get("paused")
+        if not isinstance(paused, bool) or set(req) != {"paused"}:
+            raise HttpError(
+                422, "bad_value", 'the body must be {"paused": true|false}', "paused"
+            )
+        if not paused and self.server.updating:
+            raise HttpError(
+                409, "updating", "spimprep is being updated; start the queue after"
+            )
+        self._send_json(mgr.set_paused(paused))
 
     def _update(self, query) -> None:
         su = self.server.selfupdate

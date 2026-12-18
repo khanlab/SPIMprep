@@ -63,6 +63,9 @@ port: 8765
 allow_origins: [https://www.khanlab.ca]   # added to the built-in list
 roots: null          # null = unrestricted; or a list of folders
 max_runs: 1
+queue: manual        # manual: runs wait for POST /api/queue; auto: start at once
+work_root: null      # runs' work folders: <work_root>/<output name>_work (null: next to the output)
+clean_work: true     # default of a run's clean_work
 open_browser: false
 site_url: https://www.khanlab.ca/mind-spim-qc/stitch.html   # page the link opens
 ```
@@ -155,7 +158,10 @@ abilities are listed in `features` so the site can hide what isn't there.
   "memory_bytes": 137438953472,
   "gpus": [{"name": "NVIDIA RTX A5000", "memory_bytes": 25769803776}],
   "roots": null,
-  "max_runs": 1
+  "max_runs": 1,
+  "work_root": null,
+  "clean_work": true,
+  "queue": {"mode": "manual", "paused": true, "queued": 0, "running": 0}
 }
 ```
 
@@ -163,7 +169,9 @@ abilities are listed in `features` so the site can hide what isn't there.
 comes from `nvidia-smi` (no CUDA in the helper). `roots` is `null` when not
 restricted. `features` lists what this helper offers: `check` and `files`
 always, `imaris` when h5py is installed, `gpu` when there is an NVIDIA GPU and
-CuPy; `runs` and `update`.
+CuPy; `runs` and `update`; `queue` (`POST /api/queue`, below) and
+`work_root` (the `work_root` and `clean_work` defaults) in helpers that have
+them.
 
 ### `GET /api/fs/roots`
 
@@ -255,7 +263,10 @@ the spike, 20 reads of a 1.1 MB plane ran at about 100 MB/s from a local disk.
 
 - `formats`: `ome_zarr` and/or `imaris`; `null` = from the output suffix.
 - `channels`: stain names (optional).
-- `work`: work folder (default: next to the output, as for `spimprep run`).
+- `work`: work folder (default: `<work_root>/<output name>_work` when the
+  helper has a `work_root`, else next to the output, as for `spimprep run`).
+- `clean_work`: delete the intermediate zarrs at the end (default: the
+  helper's `clean_work`, `true` unless set).
 - `set`: any config keys (`--set key=value`), validated against the known
   config before the run is queued.
 
@@ -299,7 +310,8 @@ terminal doesn't reach it).
 }
 ```
 
-`GET /api/runs` gives `{"runs": [...]}`, newest first. Queued runs also have
+`GET /api/runs` gives `{"runs": [...], "queue": {...}}` (runs newest first;
+`queue` as `GET /api/queue`). Queued runs also have
 `position` (0 = next). `step` is the innermost step that has started and not
 ended. `step_fraction` is `done/total` of its latest progress event (for steps
 with stages, of the current stage). `fraction` is a rough share of the whole
@@ -311,6 +323,21 @@ the process died without one.
 States: `queued` → `running` → `done` | `failed` | `cancelled`, and
 `interrupted` for a run whose helper stopped while it ran (found again from
 its work folder on the next start; resuming is a later feature).
+
+### `GET /api/queue`, `POST /api/queue`
+
+```json
+{"mode": "manual", "paused": true, "queued": 2, "running": 0}
+```
+
+In `manual` mode (the default) the queue starts paused: runs posted to
+`/api/runs` wait (`queued`) until `POST /api/queue {"paused": false}`. Then
+they start in order, `max_runs` at a time, and the queue pauses again once
+nothing is queued or running (runs added while it runs join it).
+`{"paused": true}` starts no new runs; running ones finish. Runs queued again
+after a restart of the helper wait for a start too. In `auto` mode runs start
+as soon as they are queued, as before. `409` (`updating`) to start the queue
+while the helper updates spimprep.
 
 ### `GET /api/runs/{id}/events?since=SEQ`
 

@@ -342,6 +342,27 @@ def build_parser() -> argparse.ArgumentParser:
         "you can read)",
     )
     p.add_argument("--max-runs", type=int, help="runs at the same time (default 1)")
+    p.add_argument(
+        "--work-root",
+        metavar="DIR",
+        help="runs' work folders go here (<DIR>/<output name>_work), e.g. a fast "
+        "local disk when the output is on a network drive (default: next to the "
+        "output)",
+    )
+    p.add_argument(
+        "--keep-work",
+        dest="clean_work",
+        action="store_const",
+        const=False,
+        help="keep the intermediate zarrs of runs by default (default: delete "
+        "them at the end of a run)",
+    )
+    p.add_argument(
+        "--queue",
+        choices=["manual", "auto"],
+        help="manual (default): queued runs wait until the queue is started from "
+        "the site; auto: runs start as soon as they are queued",
+    )
     p.add_argument("--site-url", help="page the printed link opens")
     p.add_argument("--config", metavar="FILE", help="settings file (serve.yaml)")
     p.add_argument(
@@ -424,6 +445,9 @@ def main(argv=None) -> int:
             "max_runs",
             "site_url",
             "open_browser",
+            "work_root",
+            "clean_work",
+            "queue",
         )
         overrides = {k: getattr(args, k) for k in keys if getattr(args, k) is not None}
         return serve.run(args.config, overrides, print_config=args.print_config)
