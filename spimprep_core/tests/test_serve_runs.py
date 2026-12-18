@@ -45,7 +45,7 @@ FAST_SET = {  # tests/conftest.py small_cfg, as a request's "set"
 }
 
 
-def fake_manager(state, max_runs=1, grace=5.0, **env):
+def fake_manager(state, max_runs=1, grace=5.0, queue_mode="auto", **env):
     e = dict(os.environ)
     e.update({k: str(v) for k, v in env.items()})
     return runs_mod.RunManager(
@@ -54,6 +54,7 @@ def fake_manager(state, max_runs=1, grace=5.0, **env):
         program=[sys.executable, FAKE],
         cancel_grace=grace,
         env=e,
+        queue_mode=queue_mode,
     )
 
 
@@ -63,8 +64,8 @@ def fake_helper(no_user_config):
     srv = start()
     state = no_user_config / "state"
 
-    def use(max_runs=1, grace=5.0, **env):
-        srv.runs = fake_manager(state, max_runs, grace, **env)
+    def use(max_runs=1, grace=5.0, queue_mode="auto", **env):
+        srv.runs = fake_manager(state, max_runs, grace, queue_mode, **env)
         srv.runs.load()
         return srv.runs
 
@@ -544,6 +545,8 @@ def test_run_synthetic(no_user_config, blaze, tmp_path):
         )
         assert r.status == 201, raw
         rid = as_json(raw)["id"]
+        assert as_json(raw)["state"] == "queued"  # the queue starts paused
+        assert not post_queue(srv, False)["paused"]
         events = stream(srv, rid, timeout=600)
         run = get(srv, f"/api/runs/{rid}")
         log = (srv.runs.dir / rid / runs_mod.OUTPUT_LOG).read_text()
@@ -566,6 +569,146 @@ def test_run_synthetic(no_user_config, blaze, tmp_path):
         assert r.status == 200 and b"<html" in raw[:200].lower()
         v = get(srv, "/api/version")
         assert "runs" in v["features"]
+    finally:
+        srv.runs.shutdown()
+        srv.stopping.set()
+        srv.shutdown()
+        srv.server_close()
+
+
+# ---- the queue (manual mode) and the helper's work defaults ---------------------
+
+
+def post_queue(srv, paused):
+    r, raw = request(srv, "POST", "/api/queue", origin=SITE, body={"paused": paused})
+    assert r.status == 200, raw
+    return as_json(raw)
+
+
+def test_queue_manual(fake_helper, blaze, tmp_path):
+    mgr = fake_helper.use(queue_mode="manual", FAKE_SPIMPREP_SLEEP=0.5)
+    assert get(fake_helper, "/api/queue") == {
+        "mode": "manual",
+        "paused": True,
+        "queued": 0,
+        "running": 0,
+    }
+    ids = []
+    for name in ("a", "b"):
+        r, raw = post_run(fake_helper, body(blaze, tmp_path / f"{name}.ome.zarr"))
+        assert r.status == 201, raw
+        ids.append(as_json(raw)["id"])
+    time.sleep(0.5)
+    listing = get(fake_helper, "/api/runs")
+    assert listing["queue"]["paused"] and listing["queue"]["queued"] == 2
+    assert [r["state"] for r in listing["runs"]] == ["queued", "queued"]
+    assert get(fake_helper, "/api/version")["queue"]["paused"]
+
+    q = post_queue(fake_helper, False)
+    assert not q["paused"] and q["running"] == 1 and q["queued"] == 1
+    wait_state(fake_helper, ids[1], ("done",))
+    assert get(fake_helper, f"/api/runs/{ids[0]}")["state"] == "done"
+    # ran out: paused again, so a new run waits
+    end = time.monotonic() + 10
+    while not get(fake_helper, "/api/queue")["paused"] and time.monotonic() < end:
+        time.sleep(0.05)
+    assert get(fake_helper, "/api/queue")["paused"]
+    r, raw = post_run(fake_helper, body(blaze, tmp_path / "c.ome.zarr"))
+    rid = as_json(raw)["id"]
+    time.sleep(0.3)
+    assert get(fake_helper, f"/api/runs/{rid}")["state"] == "queued"
+    assert mgr.queue == [rid]
+
+
+def test_queue_pause_lets_running_finish(fake_helper, blaze, tmp_path):
+    fake_helper.use(queue_mode="manual", FAKE_SPIMPREP_SLEEP=1.0)
+    ids = [
+        as_json(post_run(fake_helper, body(blaze, tmp_path / f"{n}.ome.zarr"))[1])["id"]
+        for n in ("a", "b")
+    ]
+    post_queue(fake_helper, False)
+    wait_state(fake_helper, ids[0], ("running",))
+    q = post_queue(fake_helper, True)
+    assert q["paused"] and q["running"] == 1
+    wait_state(fake_helper, ids[0], ("done",))
+    time.sleep(0.3)
+    assert get(fake_helper, f"/api/runs/{ids[1]}")["state"] == "queued"
+
+
+def test_queue_start_empty_stays_paused(fake_helper):
+    fake_helper.use(queue_mode="manual")
+    assert post_queue(fake_helper, False)["paused"]
+
+
+def test_queue_auto(fake_helper):
+    assert get(fake_helper, "/api/queue")["mode"] == "auto"
+    assert not get(fake_helper, "/api/queue")["paused"]
+
+
+@pytest.mark.parametrize("bad", [{}, {"paused": "no"}, {"paused": True, "x": 1}])
+def test_queue_bad_requests(fake_helper, bad):
+    r, raw = request(fake_helper, "POST", "/api/queue", origin=SITE, body=bad)
+    assert r.status == 422, raw
+
+
+def test_queue_restart_waits(no_user_config, blaze, tmp_path):
+    """Runs queued again after a restart wait for a start in manual mode."""
+    state = no_user_config / "state"
+    mgr = fake_manager(state, queue_mode="manual")
+    mgr.load()
+    prepared = runs_mod.prepare(
+        body(blaze, tmp_path / "a.ome.zarr"),
+        None,
+        lambda *a: {"ok": True, "problems": []},
+    )
+    rid = mgr.submit(prepared)["id"]
+    mgr.shutdown()
+    again = fake_manager(state, queue_mode="manual")
+    assert again.load()["queued"] == 1
+    assert again.paused and again.queue == [rid]
+    again.set_paused(False)
+    again.runs[rid].finished.wait(30)
+    assert again.runs[rid].state == "done"
+    again.shutdown()
+
+
+def test_work_root_and_clean_work_defaults(blaze, tmp_path):
+    ok = lambda *a: {"ok": True, "problems": []}  # noqa: E731
+    out = tmp_path / "net" / "brain.ims"
+    p = runs_mod.prepare(
+        body(blaze, out),
+        None,
+        ok,
+        {"work_root": str(tmp_path / "fast"), "clean_work": True},
+    )
+    assert p["work"] == str(tmp_path / "fast" / "brain_work")
+    assert p["clean_work"] is True
+    assert "--clean-work" in runs_mod.run_args(p, tmp_path / "e.ndjson")
+    # the request wins over the defaults
+    p = runs_mod.prepare(
+        body(blaze, out, work=str(tmp_path / "w"), clean_work=False),
+        None,
+        ok,
+        {"work_root": str(tmp_path / "fast"), "clean_work": True},
+    )
+    assert p["work"] == str(tmp_path / "w") and p["clean_work"] is False
+    # no defaults: next to the output, kept
+    p = runs_mod.prepare(body(blaze, out), None, ok)
+    assert p["work"] == str(tmp_path / "net" / "brain_work")
+    assert p["clean_work"] is False
+
+
+def test_helper_work_defaults(no_user_config, blaze, tmp_path):
+    srv = start({"work_root": str(tmp_path / "fast"), "queue": "manual"})
+    try:
+        v = get(srv, "/api/version")
+        assert v["work_root"] == str(tmp_path / "fast") and v["clean_work"] is True
+        assert v["queue"]["mode"] == "manual" and "queue" in v["features"]
+        r, raw = post_run(srv, body(blaze, tmp_path / "b.ome.zarr"))
+        assert r.status == 201, raw
+        run = as_json(raw)
+        assert run["work"] == str(tmp_path / "fast" / "b_work")
+        assert "--clean-work" in run["command"] and run["state"] == "queued"
     finally:
         srv.runs.shutdown()
         srv.stopping.set()

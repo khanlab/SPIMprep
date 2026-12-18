@@ -43,7 +43,16 @@ DEFAULTS = {
     "max_runs": 1,
     "open_browser": False,
     "site_url": DEFAULT_SITE_URL,
+    # runs: their work folders go to <work_root>/<output name>_work (null: next
+    # to the output); clean_work deletes the large intermediate zarrs at the end
+    "work_root": None,
+    "clean_work": True,
+    # manual: the queue starts paused and pauses again when it has run out;
+    # runs start when the site (or POST /api/queue) starts it. auto: runs start
+    # as soon as they are queued.
+    "queue": "manual",
 }
+QUEUE_MODES = ("manual", "auto")
 
 
 def _platform() -> str:
@@ -126,6 +135,15 @@ def _validate(d, source: str) -> dict:
         and out["site_url"].startswith(("http://", "https://"))
     ):
         raise ValueError(f"{source}: site_url must be an http(s) URL")
+    if "work_root" in out and not (
+        out["work_root"] is None
+        or (isinstance(out["work_root"], str) and out["work_root"].strip())
+    ):
+        raise ValueError(f"{source}: work_root must be a folder (or null)")
+    if "clean_work" in out and not isinstance(out["clean_work"], bool):
+        raise ValueError(f"{source}: clean_work must be true or false")
+    if "queue" in out and out["queue"] not in QUEUE_MODES:
+        raise ValueError(f"{source}: queue must be one of {list(QUEUE_MODES)}")
     if out.get("roots") == []:
         out["roots"] = None
     return out
@@ -165,6 +183,8 @@ def load(
     cfg["allow_origins"] = origins
     if cfg["roots"]:
         cfg["roots"] = [os.path.realpath(os.path.expanduser(r)) for r in cfg["roots"]]
+    if cfg["work_root"]:
+        cfg["work_root"] = os.path.abspath(os.path.expanduser(cfg["work_root"]))
     return cfg, sources
 
 

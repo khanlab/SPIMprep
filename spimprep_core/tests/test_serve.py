@@ -595,6 +595,9 @@ def test_config_defaults(no_user_config):
         "roots: 3\n",
         "site_url: file:///x\n",
         "- a list\n",
+        "work_root: 3\n",
+        "clean_work: maybe\n",
+        "queue: later\n",
     ],
 )
 def test_config_invalid(no_user_config, tmp_path, text):
@@ -602,6 +605,35 @@ def test_config_invalid(no_user_config, tmp_path, text):
     f.write_text(text)
     with pytest.raises(ValueError):
         serve_config.load(f)
+
+
+def test_config_work_and_queue(no_user_config, tmp_path):
+    cfg, _ = serve_config.load()
+    assert cfg["work_root"] is None and cfg["clean_work"] is True
+    assert cfg["queue"] == "manual"
+    f = tmp_path / "s.yaml"
+    f.write_text("work_root: ~/fast\nclean_work: false\nqueue: auto\n")
+    cfg, _ = serve_config.load(f)
+    assert cfg["work_root"] == os.path.abspath(os.path.expanduser("~/fast"))
+    assert cfg["clean_work"] is False and cfg["queue"] == "auto"
+
+
+def test_cli_work_and_queue_flags(no_user_config, tmp_path, capsys):
+    rc = cli.main(
+        [
+            "serve",
+            "--work-root",
+            str(tmp_path),
+            "--keep-work",
+            "--queue",
+            "auto",
+            "--print-config",
+        ]
+    )
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert f"work_root: {tmp_path}" in out
+    assert "clean_work: false" in out and "queue: auto" in out
 
 
 def test_config_missing_file(no_user_config, tmp_path):

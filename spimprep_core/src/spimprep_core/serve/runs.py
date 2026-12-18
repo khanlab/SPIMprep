@@ -11,6 +11,12 @@ Every run has a folder in the user's state folder (``<state>/runs/<id>/``):
   line's number (from 1) is its ``seq``;
 - ``output.log``: the subprocess's stdout and stderr.
 
+The queue: in ``manual`` mode (the default of ``spimprep serve``) it starts
+paused; queued runs wait until it is started (``POST /api/queue``), then run in
+order, and it pauses again once nothing is queued or running. Pausing lets
+running runs finish but starts no new ones. In ``auto`` mode runs start as soon
+as they are queued.
+
 States: ``queued`` -> ``running`` -> ``done`` | ``failed`` | ``cancelled``, and
 ``interrupted`` when the helper stopped while the run ran (on Ctrl+C the
 helper stops its runs; after a crash a run whose process is gone is found on
@@ -104,11 +110,20 @@ def known_key(defaults: dict, dotted: str) -> bool:
     return True
 
 
-def prepare(req: dict, roots, check_fn) -> dict:
+def work_for(output, work_root=None) -> str:
+    """A run's work folder: <work_root>/<output name>_work, or next to the output."""
+    from .. import pipeline
+
+    default = pipeline.default_work_dir(output)
+    return str(Path(work_root) / default.name) if work_root else str(default)
+
+
+def prepare(req: dict, roots, check_fn, defaults: dict | None = None) -> dict:
     """Validate a POST /api/runs body; the normalized request.
 
     check_fn(input, output, work, formats, channels) is the /api/check answer.
-    Paths go through serve.paths.resolve (roots, absolute)."""
+    Paths go through serve.paths.resolve (roots, absolute). defaults: the
+    helper's ``work_root`` and ``clean_work``, for requests without them."""
     from .. import config as config_mod
     from .. import pipeline
     from . import paths as paths_mod
@@ -158,7 +173,10 @@ def prepare(req: dict, roots, check_fn) -> dict:
         and all(isinstance(c, str) and c.strip() for c in channels)
     ):
         raise RunError(422, "bad_value", "channels must be a list of names", "channels")
-    clean_work = req.get("clean_work", False)
+    defaults = defaults or {}
+    clean_work = req.get("clean_work")
+    if clean_work is None:
+        clean_work = bool(defaults.get("clean_work", False))
     if not isinstance(clean_work, bool):
         raise RunError(
             422, "bad_value", "clean_work must be true or false", "clean_work"
@@ -166,8 +184,8 @@ def prepare(req: dict, roots, check_fn) -> dict:
     sets = req.get("set") or {}
     if not isinstance(sets, dict):
         raise RunError(422, "bad_value", "set must be an object of config keys", "set")
-    defaults = config_mod.defaults()
-    bad = [k for k in sets if not isinstance(k, str) or not known_key(defaults, k)]
+    known = config_mod.defaults()
+    bad = [k for k in sets if not isinstance(k, str) or not known_key(known, k)]
     if bad:
         raise RunError(
             422,
@@ -181,7 +199,7 @@ def prepare(req: dict, roots, check_fn) -> dict:
     for p in outputs.values():
         if os.path.exists(p):
             raise RunError(422, "exists", f"the output exists: {p}", "output")
-    work = work or str(pipeline.default_work_dir(output))
+    work = work or work_for(output, defaults.get("work_root"))
 
     result = check_fn(input_dir, output, work, list(outputs), channels)
     errors = [p for p in result["problems"] if p["level"] == "error"]
@@ -398,6 +416,7 @@ class RunManager:
         program: list[str] | None = None,
         cancel_grace: float = CANCEL_GRACE_S,
         env: dict | None = None,
+        queue_mode: str = "auto",
     ):
         self.dir = Path(state_root) / "runs"
         self.max_runs = max(1, int(max_runs))
@@ -409,6 +428,8 @@ class RunManager:
         self.runs: dict[str, Run] = {}
         self.queue: list[str] = []
         self.closing = False
+        self.queue_mode = queue_mode
+        self.paused = queue_mode == "manual"
 
     # ---- start-up ---------------------------------------------------------------
 
@@ -556,14 +577,45 @@ class RunManager:
                 self._stop(run)
             return self.view(rid)
 
+    # ---- the queue -----------------------------------------------------------------
+
+    def queue_view(self) -> dict:
+        with self.lock:
+            return {
+                "mode": self.queue_mode,
+                "paused": self.paused,
+                "queued": len(self.queue),
+                "running": len(self.active()),
+            }
+
+    def set_paused(self, paused: bool) -> dict:
+        """Start (False) or pause (True) the queue. Pausing starts no new runs;
+        running ones go on."""
+        with self.lock:
+            if self.closing and not paused:
+                raise RunError(409, "stopping", "the helper is stopping")
+            self.paused = bool(paused)
+            log.info("queue %s", "paused" if paused else "started")
+            self._schedule()
+            return self.queue_view()
+
     # ---- scheduling ---------------------------------------------------------------
 
     def _schedule(self) -> None:
         with self.lock:
             if self.closing:
                 return
-            while self.queue and len(self.active()) < self.max_runs:
+            while not self.paused and self.queue and len(self.active()) < self.max_runs:
                 self._start(self.runs[self.queue.pop(0)])
+            # manual: the queue ran out, so the next runs wait for a new start
+            if (
+                self.queue_mode == "manual"
+                and not self.paused
+                and not self.queue
+                and not self.active()
+            ):
+                self.paused = True
+                log.info("queue finished; paused")
 
     def _start(self, run: Run) -> None:
         run.append_event("state", state=RUNNING)

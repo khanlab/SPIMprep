@@ -325,10 +325,28 @@ from. For example:
 port: 8765            # the next free port up to 8775 is used if it's taken
 roots: [D:\data, E:\]  # only these folders (default: all you can read)
 max_runs: 1           # runs at a time; the rest wait in a queue
+queue: manual         # queued runs wait for "Start queue" on the page (auto: start at once)
+work_root: D:\work    # work folders go here (default: next to the output)
+clean_work: true      # delete the intermediate zarrs at the end of a run
 open_browser: true    # open the link when the helper starts
 allow_origins: []     # extra sites (added to the built-in list)
 site_url: https://www.khanlab.ca/mind-spim-qc/stitch.html
 ```
+
+**The queue.** Runs use most of the computer, so by default (`queue: manual`)
+the page only *adds* runs to the queue; they start when you press **Start
+queue**, run one after another (`max_runs` at a time), and the queue pauses
+again once it has run out. **Pause queue** lets the running run finish and
+starts no new one. Runs queued again after a restart of the helper also wait
+for a start. `--queue auto` (or `queue: auto`) starts runs as soon as they are
+queued.
+
+**Work folders.** A run's work folder holds about 0.9× the raw size while it
+runs. `--work-root DIR` (or `work_root:`) puts every run's work folder in DIR
+(`DIR/<output name>_work`), e.g. a fast local disk when the output goes to a
+network drive; the page shows it and can change it per run. By default the
+large intermediate zarrs are deleted at the end of a run (`--keep-work` or
+`clean_work: false` keeps them); the QC report and the small files stay.
 
 **Runs.** Each is a `spimprep run ... --events FILE` subprocess (no shell) of
 the same Python as the helper; the page shows the queue, the current step and

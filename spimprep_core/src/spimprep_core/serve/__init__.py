@@ -24,6 +24,12 @@ def helper_link(site_url: str, port: int, token: str) -> str:
     return f"{base}#{frag}"
 
 
+def _queue_text(mode: str) -> str:
+    if mode == "manual":
+        return "runs wait until you start the queue on the site"
+    return "runs start as soon as they are queued"
+
+
 def run(
     config_file=None,
     overrides: dict | None = None,
@@ -55,6 +61,9 @@ def run(
         f"Files: {'only under ' + ', '.join(roots) if roots else 'all you can read'}\n"
         f"Allowed sites: {', '.join(cfg['allow_origins'])}\n"
         f"Runs: {cfg['max_runs']} at a time; records in {srv.runs.dir}\n"
+        f"  queue: {_queue_text(cfg['queue'])}\n"
+        f"  work folders: {cfg['work_root'] or 'next to the output'}"
+        f"{' (intermediate files deleted at the end)' if cfg['clean_work'] else ''}\n"
     )
     if any(counts.values()):
         sys.stdout.write(
