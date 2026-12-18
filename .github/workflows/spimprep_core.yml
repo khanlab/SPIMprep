@@ -85,7 +85,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       # the site's helper pages are on this branch until it is merged; then main
-      SITE_REF: ${{ github.event.inputs.site_ref || 'stitch-queue' }}
+      SITE_REF: ${{ github.event.inputs.site_ref || 'main' }}
     steps:
       - uses: actions/checkout@v4
 
