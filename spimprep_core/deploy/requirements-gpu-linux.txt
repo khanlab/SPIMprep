@@ -186,6 +186,10 @@ basicpy==2.0.0 \
     --hash=sha256:9d285b55e81908b9bb05850da54064066ae97c4ae8aefd28fac173fe4f605c17 \
     --hash=sha256:fae0b24ed237fb8093830e02b1cc4e417b9542ccad19d9c741d7789808e60c16
     # via spimprep-core (pyproject.toml)
+browserlink==0.1.0 \
+    --hash=sha256:3f78a862b31396d138d9c45c6577a6e04842cf7d7f3588ffe507d293465700fa \
+    --hash=sha256:a09aec6cdcca5321653d6853c30f41470310b82e5bcd313e868b0da4ac11bd9a
+    # via spimprep-core (pyproject.toml)
 certifi==2026.11.20 \
     --hash=sha256:7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f \
     --hash=sha256:af1cb240a8133f105aa52684a3a3258339d7f2fd0bd4e2812698ff5cf5588c4e
@@ -1779,6 +1783,7 @@ pillow==13.0.0 \
     --hash=sha256:ff3fe9eb621fbb9db4c4be33ab946f6bac5f98ab50ca8d3260503653656c961b \
     --hash=sha256:ffea6b2986a797c84b6d1d27d4f43e0b83c73fc16281a930891cd237cf0d08fe
     # via
+    #   spimprep-core (pyproject.toml)
     #   imageio
     #   matplotlib
     #   scikit-image
@@ -2203,6 +2208,7 @@ pyyaml==6.0.4 \
     --hash=sha256:f617e4e5c619fef5284335b24e3af3a77ce08dc5c389ff4b25033bb2749032b7
     # via
     #   spimprep-core (pyproject.toml)
+    #   browserlink
     #   dask
     #   donfig
 requests==2.34.2 \

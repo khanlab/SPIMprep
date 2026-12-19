@@ -25,6 +25,8 @@ dependencies = [
     "torch>=2.1",
     "basicpy==2.0.0",
     "multiview-stitcher==0.1.64",
+    # the local helper behind `spimprep serve`
+    "browserlink>=0.1.0",
 ]
 
 [project.optional-dependencies]
