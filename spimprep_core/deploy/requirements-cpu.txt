@@ -15,6 +15,8 @@ attrs==26.1.0
     # via aiohttp
 basicpy==2.0.0
     # via spimprep-core (pyproject.toml)
+browserlink==0.1.0
+    # via spimprep-core (pyproject.toml)
 certifi==2026.11.20
     # via requests
 charset-normalizer==3.5.3
@@ -159,6 +161,7 @@ partd==1.4.2
     # via dask
 pillow==13.0.0
     # via
+    #   spimprep-core (pyproject.toml)
     #   imageio
     #   matplotlib
     #   scikit-image
@@ -194,6 +197,7 @@ pytz==2026.6
 pyyaml==6.0.4
     # via
     #   spimprep-core (pyproject.toml)
+    #   browserlink
     #   dask
     #   donfig
 requests==2.34.2
