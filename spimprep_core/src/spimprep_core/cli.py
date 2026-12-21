@@ -90,7 +90,7 @@ def _import_opts(p):
         help="stain names, in channel order (C00, C01, ...)",
     )
     g.add_argument(
-        "--rescale", type=float, help="intensity rescaling on import (default 0.5)"
+        "--rescale", type=float, help="intensity rescaling on import (default 1.0)"
     )
     g.add_argument(
         "--tiles-x",

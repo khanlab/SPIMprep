@@ -103,7 +103,7 @@ def test_direct_steps_under_start_method(
     opts = {
         "registration.exclude_background_min_tiles": 1,
         "start_method": start_method,
-        "import.intensity_rescaling": 0.5,  # the default for real data
+        "import.intensity_rescaling": 0.5,  # also covers the rescaling
     }
     for mode in ("copy", "direct"):
         w, c = tmp_path / mode, make_cfg(**opts, **{"import.mode": mode})

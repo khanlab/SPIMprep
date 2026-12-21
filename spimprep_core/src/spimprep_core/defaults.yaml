@@ -13,9 +13,11 @@ import:
   channels: [] # stain names in channel order (C00, C01, ...); default: the channel ids
   subset_tiles_x: [] # optional tile indices (first index in the filename) to import
   subset_tiles_y: [] # optional tile indices (second index in the filename)
-  # raw Blaze images sit at the top of uint16; halve them so flatfield correction
-  # does not wrap
-  intensity_rescaling: 0.5
+  # factor applied to the raw intensities on import; 1.0: as acquired. The
+  # flatfield correction, tile gains and fusion saturate at 65535 (they do not
+  # wrap), so this is only useful to keep differences between pixels close to
+  # 65535 (e.g. 0.5, which halves all output intensities)
+  intensity_rescaling: 1.0
   z_slab: 32 # z-planes per read
   # copy: copy the tiles into WORK/raw.zarr (compressed) and read that.
   # direct: no copy; later steps read the source TIFFs in place (the import

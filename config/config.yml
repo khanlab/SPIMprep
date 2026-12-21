@@ -43,7 +43,7 @@ import_blaze:
   threads: 64 # threads for fast reader (I/O bound)
   subset_tiles_x: # optional list of tile indices (first index in filename) to import, e.g. for testing
   subset_tiles_y: # optional list of tile indices (second index in filename)
-  intensity_rescaling: 0.5 #raw images seem to be at the upper end of uint16 (over-saturated) -- causes wrapping issues when adjusting with flatfield correction etc. this rescales the raw data as it imports it..
+  intensity_rescaling: 1.0 # factor applied to the raw intensities on import (1.0: as acquired). The flatfield correction and tile gains saturate at 65535 rather than wrap; use e.g. 0.5 only to keep differences between pixels close to 65535 (halves all output intensities)
 
 import_prestitched:
   stitched_tif_glob: "*nm_{stain}/*.tif"

@@ -418,3 +418,19 @@ def test_cap_workers_windows():
     if sys.platform == "win32":
         with parallel.pool(64) as ex:
             assert ex._max_workers == 61
+
+
+def test_default_import_keeps_raw_intensities():
+    """Imported as acquired by default; bright voxels then saturate in the
+    flatfield correction and gains instead of wrapping (#5)."""
+    from spimprep_core.tiles import correct
+
+    cfg = config_mod.defaults()
+    assert cfg["import"]["intensity_rescaling"] == 1.0
+    x = np.array([[100, 40000, 60000, 65535]], np.uint16)
+    flat = np.full((1, 1), 0.8, np.float32)
+    np.testing.assert_array_equal(correct(x, flat), [[125, 50000, 65535, 65535]])
+    gains = np.full((1, 1), 1.5, np.float32)
+    np.testing.assert_array_equal(
+        correct(x, flat, None, gains), [[188, 65535, 65535, 65535]]
+    )
