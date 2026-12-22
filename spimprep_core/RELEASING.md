@@ -65,7 +65,9 @@ torch must be a CUDA 12.x build (`+cu124`) and cupy `cupy-cuda12x`. The CUDA 13
 torch builds now on PyPI do not run on that driver.
 
 `deploy/requirements-cpu.txt` pins the CPU install on Linux, macOS and Windows
-(Python 3.12, CPU torch); CI installs it on all three.
+(Python 3.12, CPU torch). CI installs it on Linux and Windows for every push and
+PR, and on macOS weekly; before a release, start a run that includes macOS with
+`gh workflow run spimprep_core.yml --ref main`.
 
 Regenerate both after changing dependencies in `pyproject.toml`:
 
