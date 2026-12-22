@@ -10,6 +10,7 @@ WORK/
                          flatfield.write_corrected
   affines.npz            registration affines (tile_<i>, 4x4 world zyx)
   tilegains.npz          per-tile intensity gains
+  measurementInfo.txt    copy of the source's acquisition settings, if any
   qc/                    import.json, channelscores.json, registration.json,
                          tilegains.json, fusionstats.json, timings.json,
                          imagequality.json (raw tiles, reported only),
@@ -23,7 +24,8 @@ WORK/
 Outputs: OME-Zarr and/or Imaris (.ims). The formats come from ``formats`` or, if
 not given, from the output path's suffix (.ome.zarr / .zarr or .ims); with both,
 the output path (without suffix) gets both suffixes. Both carry the provenance
-record (see ``spimprep_core.provenance``).
+record (see ``spimprep_core.provenance``). ``run`` also keeps WORK's small files
+next to the output, in <output>_spimprep/ (see ``spimprep_core.runfiles``).
 """
 
 from __future__ import annotations
@@ -43,6 +45,7 @@ from . import provenance, readstats
 from .config import n_workers
 from .io import imaris
 from .io import omezarr
+from .io.blaze import MEASUREMENT_INFO
 from .layout import TileLayout
 from .steps import flatfield as flatfield_step
 from .steps.fuse import fuse as fuse_step
@@ -105,8 +108,15 @@ def _prepare(cfg: dict, work) -> None:
     config_mod.save(cfg, work)
 
 
+def _copy_measurement_info(src_dir, work) -> None:
+    src = Path(src_dir) / MEASUREMENT_INFO
+    if src.is_file():
+        shutil.copyfile(src, Path(work) / MEASUREMENT_INFO)
+
+
 def run_import(src_dir, work, cfg: dict):
     _prepare(cfg, work)
+    _copy_measurement_info(src_dir, work)
     # a fresh import starts a new provenance record
     provenance.save(work, {"created": provenance.now()})
     with events.step("import"), provenance.step(work, "import", cfg), timed_step(
@@ -126,6 +136,7 @@ def run_import_overlapped(src_dir, work, cfg: dict):
     from .steps import overlap
 
     _prepare(cfg, work)
+    _copy_measurement_info(src_dir, work)
     provenance.save(work, {"created": provenance.now()})
     with events.step("import"), provenance.step(work, "import", cfg), timed_step(
         work, "import"
@@ -388,6 +399,12 @@ def convert_record(zarr_path, level=0) -> dict:
     return provenance.output_record(doc)
 
 
+def run_files_dir(out_path) -> Path:
+    """Where `run` keeps the small files of the run (see runfiles)."""
+    stem, _ = _split_suffix(out_path)
+    return stem.with_name(stem.name + "_spimprep")
+
+
 def default_work_dir(out_path) -> Path:
     stem, _ = _split_suffix(out_path)
     return stem.with_name(stem.name + "_work")
@@ -400,8 +417,18 @@ def run_all(
     work=None,
     clean_work: bool = False,
     formats=None,
+    reuse=None,
 ):
+    """The whole pipeline. reuse: the <output>_spimprep folder of an earlier run
+    of the same tiles, to fuse again without fitting (see runfiles.Reuse)."""
+    from .runfiles import Reuse, RunFiles
+
     work = Path(work) if work else default_work_dir(out_path)
+    # checks the folder and the tiles, before anything is written
+    saved = Reuse(reuse, src_dir, cfg) if reuse else None
+    files = RunFiles(work, run_files_dir(out_path), cfg)
+    if saved is not None:
+        saved.load_into(work)
     t0 = time.time()
     timings = {}
     (work / TIMINGS_JSON).unlink(missing_ok=True)  # a fresh run
@@ -410,7 +437,8 @@ def run_all(
     from .steps.import_tiles import import_mode
 
     direct = import_mode(cfg, src_dir) == "direct"
-    overlapped = overlap.enabled(cfg, src_dir)
+    # reuse: there is nothing to fit during the import
+    overlapped = saved is None and overlap.enabled(cfg, src_dir)
     if overlapped and direct:
         # nothing to overlap: there is no copy to wait for
         log.info("import.overlap is off: import.mode is direct (no raw.zarr copy)")
@@ -421,7 +449,17 @@ def run_all(
             log.warning("import.overlap is off: %s", why)
             overlapped = False
     state = {}
-    if overlapped:
+    if saved is not None:
+
+        def import_saved():
+            run_import(src_dir, work, cfg)
+            saved.after_import(work)
+
+        steps = [
+            ("import", import_saved),
+            ("flatfield", lambda: run_flatfield(work, cfg, fit=False)),
+        ]
+    elif overlapped:
         steps = [
             (
                 "import",
@@ -446,11 +484,17 @@ def run_all(
         report = default_report_path(out_path) if qcfg.get("report", True) else False
         title = _split_suffix(out_path)[0].name
         steps.append(("qc", lambda: run_qc(work, report, cfg, title=title)))
-    for name, fn in steps:
-        ts = time.time()
-        log.info("=== %s", name)
-        fn()
-        timings[name] = round(time.time() - ts, 1)
+    try:
+        for name, fn in steps:
+            ts = time.time()
+            log.info("=== %s", name)
+            fn()
+            timings[name] = round(time.time() - ts, 1)
+            files.save()
+    except BaseException:  # also Ctrl+C
+        files.failed()
+        raise
+    files.finish()
     log.info("done in %.0fs: %s", time.time() - t0, timings)
     if clean_work:
         for p in ("raw.zarr", flatfield_step.FLATCORR_ZARR):
