@@ -71,9 +71,7 @@ def check_positions(q: WorkQC, th: dict) -> dict:
         )
     if diff is not None and diff > OME_TOLERANCE_UM:
         bad = True
-        msg += (
-            f"; the reused positions differ from the source's by up to {diff:.0f} um"
-        )
+        msg += f"; the reused positions differ from the source's by up to {diff:.0f} um"
     return _check(
         "tile_positions_source",
         title,

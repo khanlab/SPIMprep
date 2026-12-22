@@ -82,6 +82,8 @@ e.g.:
 
 The `--input-path` should be a folder with a sample's tif files, and no other tif files, or it can point to a tar file containing the tif files.
 
+For `blaze` data the folder or tar file must also contain `measurementInfo.txt`, which the acquisition software writes next to the tif files: the tile positions are read from it, because those in the OME metadata are wrong in some scans. If you don't have that file, `--allow-ome-positions` (or `positions_fallback: ome` in the config) uses the OME positions; this is flagged in the QC report.
+
 The `--subject`, `--sample`, and `--acq` arguments identify the subject, sample, acquisition, which become part of the resulting filenames (BIDS naming).
 
  Note: The acquisition value must contain the strings of `blaze`, `imaris` or `prestitched`, and defines which workflow will be used. E.g. for LifeCanvas data that is already stitched, you need to include `prestitched` in the acquisition flag. 

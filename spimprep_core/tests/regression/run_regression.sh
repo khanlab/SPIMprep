@@ -14,6 +14,10 @@ OUT=$(realpath -m "$2")
 CORES=${3:-$(nproc)}
 REPO=$(git rev-parse --show-toplevel)
 mkdir -p "$OUT"
+# the tiles in the folder, named explicitly: measurementInfo.txt is that of the
+# whole acquisition
+TILES_X=$(ls "$BLAZE_DIR" | sed -nE 's/.*_Blaze\[0*([0-9]+) x .*/\1/p' | sort -nu | xargs)
+TILES_Y=$(ls "$BLAZE_DIR" | sed -nE 's/.*_Blaze\[[0-9]+ x 0*([0-9]+)\].*/\1/p' | sort -nu | xargs)
 
 # Snakemake: one sample, CPU, no QC report / niftis; keep temp files (affines)
 printf 'subject\tsample\tacq\tstain_0\tstain_1\tstain_2\tsample_path\nreg\tbrain\tblaze\tcFos\tGFAP\tYOPRO\t%s\n' \
@@ -28,6 +32,8 @@ stitching_qc:
   enabled: false
 import_blaze:
   threads: $CORES
+  subset_tiles_x: [${TILES_X// /, }]
+  subset_tiles_y: [${TILES_Y// /, }]
 YAML
 SM_ZARR="$OUT/snakemake/bids/sub-reg/micr/sub-reg_sample-brain_acq-blaze_SPIM.ome.zarr"
 (cd "$REPO" && pixi run -e default snakemake "$SM_ZARR" --cores "$CORES" --notemp \
@@ -36,7 +42,7 @@ SM_ZARR="$OUT/snakemake/bids/sub-reg/micr/sub-reg_sample-brain_acq-blaze_SPIM.om
 # standalone, same settings (the Snakemake pipeline always applies the
 # background-tile heuristic, so do the same here)
 spimprep run "$BLAZE_DIR" "$OUT/standalone/out.ome.zarr" --work "$OUT/standalone/work" \
-  --channels cFos GFAP YOPRO -j "$CORES" --fusion-backend numpy \
+  --tiles-x $TILES_X --tiles-y $TILES_Y --channels cFos GFAP YOPRO -j "$CORES" --fusion-backend numpy \
   --set registration.exclude_background_min_tiles=0
 
 export SPIMPREP_REGRESSION_SNAKEMAKE="$SM_ZARR"

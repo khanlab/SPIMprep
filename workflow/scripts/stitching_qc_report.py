@@ -872,7 +872,9 @@ def build(inp):
     # --- tile positions
     tp = md.get("tile_positions")
     if tp:
-        overlap = [f"{k} {v:g} px" for k, v in tp["overlap_px"].items() if v is not None]
+        overlap = [
+            f"{k} {v:g} px" for k, v in tp["overlap_px"].items() if v is not None
+        ]
         if overlap:
             cards.append(("tile overlap", ", ".join(overlap)))
         cards.append(("tile positions", tp["source"]))

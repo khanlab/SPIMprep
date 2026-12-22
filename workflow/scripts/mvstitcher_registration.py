@@ -19,7 +19,9 @@ from multiview_stitcher import (
     registration,
 )
 from multiview_stitcher import spatial_image_utils as si_utils
-from multiview_stitcher import vis_utils
+from multiview_stitcher import (
+    vis_utils,
+)
 from skimage.filters import threshold_otsu
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -154,8 +156,12 @@ registration_opts = dict(snakemake.params.registration_opts)
 sel = [i for i in range(n_tiles) if contain_sample[i]]
 origins = [
     (
-        -metadata["lookup_tile_offset_y"][f"tile-{metadata['chunks'][i]}_chan-{channel}_z-0000"],
-        metadata["lookup_tile_offset_x"][f"tile-{metadata['chunks'][i]}_chan-{channel}_z-0000"],
+        -metadata["lookup_tile_offset_y"][
+            f"tile-{metadata['chunks'][i]}_chan-{channel}_z-0000"
+        ],
+        metadata["lookup_tile_offset_x"][
+            f"tile-{metadata['chunks'][i]}_chan-{channel}_z-0000"
+        ],
     )
     for i in sel
 ]
@@ -197,18 +203,24 @@ def unregistered_result():
 # exclude tiles containing only background from registration
 print("performing stitching registration")
 with dask.config.set(scheduler="threads"), ProgressBar():
-    reg_result = unregistered_result() if narrow and not wide else registration.register(
-        [msim for i, msim in enumerate(msims) if contain_sample[i]],
-        reg_channel_index=reg_channel_index,
-        transform_key=curr_transform_key,
-        new_transform_key=new_transform_key,
-        pre_registration_pruning_method="keep_axis_aligned",
-        post_registration_do_quality_filter=True,
-        post_registration_quality_threshold=0.6,
-        n_parallel_pairwise_regs=snakemake.params.get("n_parallel_pairwise_regs", 64),
-        return_dict=True,
-        plot_summary=True,
-        **registration_opts,
+    reg_result = (
+        unregistered_result()
+        if narrow and not wide
+        else registration.register(
+            [msim for i, msim in enumerate(msims) if contain_sample[i]],
+            reg_channel_index=reg_channel_index,
+            transform_key=curr_transform_key,
+            new_transform_key=new_transform_key,
+            pre_registration_pruning_method="keep_axis_aligned",
+            post_registration_do_quality_filter=True,
+            post_registration_quality_threshold=0.6,
+            n_parallel_pairwise_regs=snakemake.params.get(
+                "n_parallel_pairwise_regs", 64
+            ),
+            return_dict=True,
+            plot_summary=True,
+            **registration_opts,
+        )
     )
 
 

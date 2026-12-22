@@ -132,15 +132,21 @@ if is_tiled:
     chunks = list(range(len(tiles_x) * len(tiles_y)))
 
     # filenames of each chunk (tile), for importing with the fast reader
-    metadata_tile_files = {
-        chunk: [
-            os.path.basename(
-                in_tif_pattern.format(tilex=tx, tiley=ty, prefix=prefixes[0], channel=c)
-            )
-            for c in channels
-        ]
-        for chunk, (tx, ty) in enumerate(product(tiles_x, tiles_y))
-    } if is_zstack else {}
+    metadata_tile_files = (
+        {
+            chunk: [
+                os.path.basename(
+                    in_tif_pattern.format(
+                        tilex=tx, tiley=ty, prefix=prefixes[0], channel=c
+                    )
+                )
+                for c in channels
+            ]
+            for chunk, (tx, ty) in enumerate(product(tiles_x, tiles_y))
+        }
+        if is_zstack
+        else {}
+    )
 
     # stage positions, from measurementInfo.txt
     offsets = tile_offsets(
