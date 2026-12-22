@@ -178,7 +178,7 @@ Useful options (see `spimprep <command> --help`):
 |---|---|
 | `-j N` | worker processes (default: all cores this process may use, e.g. a slurm allocation) |
 | `--tiles-x I ..`, `--tiles-y J ..` | import only these tiles (indices as in the filenames) |
-| `--rescale F` | intensity scaling on import (default 0.5) |
+| `--rescale F` | intensity scaling on import (default 1.0: as acquired) |
 | `--no-flatfield` (run) | skip flatfield correction |
 | `--reg-channel NAME\|INDEX` | registration channel (default: chosen automatically) |
 | `--binning N` | registration binning (default 4) |
