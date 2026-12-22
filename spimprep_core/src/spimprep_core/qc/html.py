@@ -2,8 +2,8 @@
 hover tooltips, colour scales and embedded images (numpy + Pillow only).
 
 Colours follow a validated palette (categorical: blue, orange, aqua; diverging
-blue <-> gray <-> red; sequential blue), with light and dark themes. Ported
-from the Snakemake pipeline's workflow/scripts/stitching_qc_report.py.
+blue <-> gray <-> red; sequential blue), with light and dark themes. Also
+used by the Snakemake pipeline (rule spimprep_qc).
 """
 
 from __future__ import annotations

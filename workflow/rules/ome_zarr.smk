@@ -1,54 +1,3 @@
-rule zarr_to_ome_zarr:
-    input:
-        **get_storage_creds(),
-        zarr=lambda wildcards: expand(
-            bids(
-                root=work,
-                subject="{subject}",
-                datatype="micr",
-                sample="{sample}",
-                acq="{acq}",
-                desc="{desc}",
-                stain="{stain}",
-                suffix="SPIM.zarr",
-            ),
-            stain=get_stains(wildcards),
-            desc=config["ome_zarr"]["desc"],
-            allow_missing=True,
-        ),
-        metadata_json=rules.copy_blaze_metadata.output.metadata_json,
-    params:
-        max_downsampling_layers=config["ome_zarr"]["max_downsampling_layers"],
-        rechunk_size=config["ome_zarr"]["rechunk_size"],
-        scaling_method=config["ome_zarr"]["scaling_method"],
-        downsampling=config["ome_zarr"]["downsampling"],
-        stains=get_stains,
-        uri=get_output_ome_zarr_uri(),
-        storage_provider_settings=workflow.storage_provider_settings,
-    output:
-        **get_output_ome_zarr("blaze"),
-    threads: 32  # not benchmarked
-    resources:
-        mem_mb=500000,  # not benchmarked
-        runtime=480,
-    log:
-        bids(
-            root="logs",
-            subject="{subject}",
-            datatype="zarr_to_ome_zarr",
-            sample="{sample}",
-            acq="{acq}",
-            suffix="log.txt",
-        ),
-    container:
-        None
-    #        config["containers"]["spimprep"]
-    group:
-        "preproc"
-    script:
-        "../scripts/zarr_to_ome_zarr.py"
-
-
 rule tif_stacks_to_ome_zarr:
     input:
         **get_storage_creds(),
@@ -91,8 +40,9 @@ rule tif_stacks_to_ome_zarr:
 
 rule ome_zarr_to_nii:
     input:
-        zarr=get_input_ome_zarr_to_nii,
+        unpack(get_ome_zarr_to_nii_input),
     params:
+        zarr=get_ome_zarr_to_nii_path,
         zarrnii_kwargs={},
     output:
         nii=bids(
