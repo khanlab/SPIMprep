@@ -5,7 +5,6 @@ holds the planned grid; and the tile pairs that overlap by too little to registe
 import re
 
 import numpy as np
-
 from lib.measurement_info import tile_positions
 
 ZSTACK = (

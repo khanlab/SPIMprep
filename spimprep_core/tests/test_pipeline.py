@@ -11,7 +11,7 @@ from spimprep_core import cli, events, pipeline, provenance
 from spimprep_core.io import omezarr
 from spimprep_core.io.imaris import read_provenance as read_ims_provenance
 from spimprep_core.layout import TileLayout
-from spimprep_core.steps.register import load_affines
+from spimprep_core.steps.register import load_affines, save_affines
 
 
 def column_profile_cv(tiles: np.ndarray) -> float:
@@ -369,13 +369,18 @@ def test_pyramid_level1_in_workers_matches_multiview_stitcher(run_dirs, tmp_path
 @pytest.mark.parametrize("level1", ["workers", "mvs"])
 def test_translation_fusion_matches_multiview_stitcher(run_dirs, tmp_path, level1):
     """The translation-only fusion gives the same store as multiview-stitcher's
-    fusion (all levels; the synthetic registration has sub-voxel shifts), with
+    fusion (all levels, with sub-voxel shifts added to the registration's), with
     the chunk cache on and off."""
-    work, _, _ = run_dirs
-    affines = load_affines(work / "affines.npz", TileLayout.load(work).n_tiles)
+    import shutil
+
+    work = tmp_path / "work"
+    shutil.copytree(run_dirs[0], work, symlinks=True)
+    n = TileLayout.load(work).n_tiles
+    affines = load_affines(work / "affines.npz", n)
     assert np.allclose(affines[:, :3, :3], np.eye(3))
-    frac = np.abs(affines[:, :3, 3] - np.round(affines[:, :3, 3]))
-    assert frac.max() > 0.05  # exercises the sub-voxel interpolation
+    # the synthetic tiles are cut on whole pixels: exercise the interpolation
+    affines[:, :3, 3] += np.random.default_rng(0).uniform(-0.45, 0.45, (n, 3))
+    save_affines(work / "affines.npz", affines)
     outs = {}
     # cache units: stored chunks or shards; tasks: single level-1 groups or
     # boxes of them swept along y or x (issue #116)

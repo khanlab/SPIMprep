@@ -193,9 +193,7 @@ def make_synthetic_blaze(
 
     The first tile index (tx) steps along world y, the second (ty) along world x,
     as on the Blaze. Stage positions (measurementInfo.txt) are a regular grid; the
-    tiles are really up to jitter_um off it (whole pixels, inside the volume),
-    and the grid's step is 0.3 px too large, so corrections are not whole pixels
-    (jitter_um 0: neither).
+    tiles are really up to jitter_um off it (whole pixels, inside the volume).
     overlap_px: (y, x), instead of the fraction overlap; ome_overlap_px: (y, x)
     overlap of the positions in the OME metadata, if they are to be wrong.
     Returns ground truth: volume, true and stage tile origins (zyx um), flatfield.
@@ -229,8 +227,7 @@ def make_synthetic_blaze(
         data = vol[:, :, y0 : y0 + ny, x0 : x0 + nx].astype(np.float32) * flat
         tiles[(tx, ty)] = np.clip(data, 0, 65535).astype(np.uint16)
         true_o = np.array([0.0, y0 * sy, x0 * sx])
-        err = 0.3 if jitter_um else 0.0
-        o = np.array([0.0, (grid_y + a * err) * sy, (grid_x + b * err) * sx])
+        o = np.array([0.0, grid_y * sy, grid_x * sx])
         # world origin (0, y, x) = (0, -stage_y, stage_x)
         stage[(tx, ty)] = (o[2], -o[1])
         if ome is not None:
