@@ -869,6 +869,21 @@ def build(inp):
     parts = []
     cards = [("tiles", f"{len(tiles)} ({nr} × {nc})"), ("channels", ", ".join(stains))]
 
+    # --- tile positions
+    tp = md.get("tile_positions")
+    if tp:
+        overlap = [f"{k} {v:g} px" for k, v in tp["overlap_px"].items() if v is not None]
+        if overlap:
+            cards.append(("tile overlap", ", ".join(overlap)))
+        cards.append(("tile positions", tp["source"]))
+        if tp["source"] == "ome-fallback":
+            parts.append(
+                "<h2>&#9888; Flag: tile positions from the OME metadata</h2><p class='sub'>"
+                "import_blaze.positions_fallback is ome, and measurementInfo.txt could "
+                f"not be used: {esc(tp['reason'])}. The OME metadata holds the planned "
+                "grid, which can be wrong: check the seams and the size of the output.</p>"
+            )
+
     # --- channel selection
     chan = (
         json.load(open(inp.channel_json))

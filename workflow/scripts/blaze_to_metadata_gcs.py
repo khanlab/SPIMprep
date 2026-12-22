@@ -1,14 +1,17 @@
 import json
+import logging
 import os
-import re
-from itertools import product
 from pathlib import Path
 
 import gcsfs
 import tifffile
 import xmltodict
+from lib.blaze_offsets import allow_ome_positions, tile_offsets
 from lib.cloud_io import get_fsspec
+from lib.measurement_info import read_measurement_info
 from snakemake.io import glob_wildcards
+
+logging.basicConfig(level=logging.INFO)
 
 sample_uri = snakemake.params.sample_path
 
@@ -92,63 +95,22 @@ with fs.open(f"gcs://{in_tif}", "rb") as tif_file:
 physical_size_x = ome_dict["OME"]["Image"]["Pixels"]["@PhysicalSizeX"]
 physical_size_y = ome_dict["OME"]["Image"]["Pixels"]["@PhysicalSizeY"]
 physical_size_z = ome_dict["OME"]["Image"]["Pixels"]["@PhysicalSizeZ"]
-custom_metadata = ome_dict["OME"]["Image"]["ca:CustomAttributes"]
-
-
-# read tile configuration from the microscope metadata
-if axes == "CZYX":
-    if is_tiled:
-        if is_zstack:
-            tile_config_pattern = r"Blaze\[(?P<tilex>[0-9]+) x (?P<tiley>[0-9]+)\]_C(?P<channel>[0-9]+).ome.tif;;\((?P<x>\S+), (?P<y>\S+),(?P<chan>\S+)\)"
-        else:
-            tile_config_pattern = r"Blaze\[(?P<tilex>[0-9]+) x (?P<tiley>[0-9]+)\]_C(?P<channel>[0-9]+)_xyz-Table Z(?P<zslice>[0-9]+).ome.tif;;\((?P<x>\S+), (?P<y>\S+),(?P<chan>\S+), (?P<z>\S+)\)"
-    else:
-        print("single tile, axes=CZYX")
-
-elif axes == "ZYX":
-    if is_tiled:
-        if is_zstack:
-            tile_config_pattern = r"Blaze\[(?P<tilex>[0-9]+) x (?P<tiley>[0-9]+)\]_C(?P<channel>[0-9]+).ome.tif;;\((?P<x>\S+), (?P<y>\S+)\)"
-        else:
-            tile_config_pattern = r"Blaze\[(?P<tilex>[0-9]+) x (?P<tiley>[0-9]+)\]_C(?P<channel>[0-9]+)_xyz-Table Z(?P<zslice>[0-9]+).ome.tif;;\((?P<x>\S+), (?P<y>\S+), (?P<z>\S+)\)"
-    else:
-        print("single tile, axes=ZYX")
 
 if is_tiled:
-    tile_pattern = re.compile(tile_config_pattern)
+    chunks = list(range(len(tiles_x) * len(tiles_y)))
 
-    # put it in 3 maps, one for each coord, indexed by tilex, tiley, channel, and aslice
-    map_x = dict()
-    map_y = dict()
-    map_z = dict()
-
-    map_tiles_to_chunk = dict()
-    chunks = []
-    for chunk, (tilex, tiley) in enumerate(product(tiles_x, tiles_y)):
-        map_tiles_to_chunk[tilex + tiley] = chunk
-        chunks.append(chunk)
-
-    for line in custom_metadata["TileConfiguration"]["@TileConfiguration"].split("  ")[
-        1:
-    ]:
-
-        d = re.search(tile_pattern, line).groupdict()
-        chunk = map_tiles_to_chunk[
-            d["tilex"] + d["tiley"]
-        ]  # want the key to have chunk instad of tilex,tiley, so map to that first
-
-        if is_zstack:
-            key = f"tile-{chunk}_chan-{d['channel']}_z-0000"
-        else:
-            # key is:  tile-{chunk}_chan-{channel}_z-{zslice}
-            key = f"tile-{chunk}_chan-{d['channel']}_z-{d['zslice']}"
-
-        map_x[key] = float(d["x"])
-        map_y[key] = float(d["y"])
-        if is_zstack:
-            map_z[key] = float(0)
-        else:
-            map_z[key] = float(d["z"])
+    # stage positions, from measurementInfo.txt
+    offsets = tile_offsets(
+        ome_dict,
+        lambda: read_measurement_info(sample_uri, read_bytes=fs.cat_file),
+        is_zstack,
+        tiles_x,
+        tiles_y,
+        tiles_x,
+        tiles_y,
+        channels,
+        allow_ome=allow_ome_positions(snakemake.config),
+    )
 
 
 metadata = {}
@@ -156,9 +118,7 @@ if is_tiled:
     metadata["tiles_x"] = tiles_x
     metadata["tiles_y"] = tiles_y
     metadata["chunks"] = chunks
-    metadata["lookup_tile_offset_x"] = map_x
-    metadata["lookup_tile_offset_y"] = map_y
-    metadata["lookup_tile_offset_z"] = map_z
+    metadata.update(offsets)
 
 metadata["channels"] = channels
 

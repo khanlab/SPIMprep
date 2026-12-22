@@ -17,6 +17,7 @@ from pathlib import Path
 import numpy as np
 
 from .. import __version__
+from ..io.measurement_info import OME_TOLERANCE_UM, SOURCE_INFO, SOURCE_OME
 from .data import WorkQC
 
 SUMMARY_JSON = "summary.json"
@@ -45,6 +46,74 @@ def _r(v, nd=3):
 # ---------------------------------------------------------------------------
 # checks
 # ---------------------------------------------------------------------------
+
+
+def check_positions(q: WorkQC, th: dict) -> dict:
+    title = "Tile position source"
+    pos = q.positions
+    src = pos.get("source")
+    if not src:
+        return _skip("tile_positions_source", title, "not recorded in layout.json")
+    diff = pos.get("max_difference_to_source_um")
+    bad = src == SOURCE_OME
+    msg = "stage positions from measurementInfo.txt"
+    if bad:
+        msg = (
+            "positions from the OME metadata (--allow-ome-positions): the planned "
+            f"grid, which can be wrong; {pos.get('reason')}"
+        )
+    elif src != SOURCE_INFO:
+        msg = f"source of the reused positions: {src}"
+    elif pos.get("ome") and pos["ome"]["max_difference_um"] > OME_TOLERANCE_UM:
+        msg += (
+            f"; the OME metadata is wrong for this scan (steps {pos['ome']['step_um']} "
+            f"instead of {pos['step_um']} um) and was not used"
+        )
+    if diff is not None and diff > OME_TOLERANCE_UM:
+        bad = True
+        msg += (
+            f"; the reused positions differ from the source's by up to {diff:.0f} um"
+        )
+    return _check(
+        "tile_positions_source",
+        title,
+        "flag" if bad else "pass",
+        src,
+        SOURCE_INFO,
+        msg,
+        **{k: v for k, v in pos.items() if k != "source"},
+    )
+
+
+def check_tile_overlap(q: WorkQC, th: dict) -> dict:
+    title = "Tile overlap"
+    ov = q.axis_overlap_px
+    vals = {k: v for k, v in ov.items() if v is not None}
+    if not vals:
+        return _skip("tile_overlap", title, "a single tile")
+    lim = float(th.get("min_overlap_px", 24))
+    sp = dict(zip("zyx", q.layout.spacing()))
+    um = {k: round(v * float(sp[k]), 1) for k, v in vals.items()}
+    narrow = [k for k, v in vals.items() if v < lim]
+    gap = [k for k in narrow if vals[k] < 0]
+    msg = ", ".join(f"{k}: {v:g} px ({um[k]:g} um)" for k, v in vals.items())
+    if gap:
+        msg += f"; there are gaps between the tiles in {' and '.join(gap)}"
+    elif narrow:
+        msg += (
+            f"; too narrow in {' and '.join(narrow)} to register reliably: the "
+            "stage positions are used there"
+        )
+    return _check(
+        "tile_overlap",
+        title,
+        "flag" if narrow else "pass",
+        min(vals.values()),
+        lim,
+        msg,
+        overlap_px=ov,
+        overlap_um=um,
+    )
 
 
 def check_missing_tiles(q: WorkQC, th: dict) -> dict:
@@ -128,6 +197,12 @@ def check_pairs_kept(q: WorkQC, th: dict) -> dict:
         return _skip(
             "registration_pairs", title, "no pair metrics in registration.json"
         )
+    narrow = (q.registration or {}).get("narrow_pairs") or []
+    skipped = (
+        f"; {len(narrow)} pairs with too little overlap were not registered"
+        if narrow
+        else ""
+    )
     if not pairs:
         return _check(
             "registration_pairs",
@@ -135,7 +210,8 @@ def check_pairs_kept(q: WorkQC, th: dict) -> dict:
             "flag",
             0.0,
             th.get("min_pairs_kept", 0.5),
-            "no tile pairs were registered",
+            "no tile pairs were registered" + skipped,
+            n_narrow=len(narrow),
         )
     kept = [p for p in pairs if p["kept"]]
     frac = len(kept) / len(pairs)
@@ -148,8 +224,10 @@ def check_pairs_kept(q: WorkQC, th: dict) -> dict:
         _r(frac),
         lim,
         f"{len(kept)} of {len(pairs)} pairs passed the quality filter "
-        f"(quality >= {q.registration.get('quality_threshold', 'threshold')})",
+        f"(quality >= {q.registration.get('quality_threshold', 'threshold')})"
+        + skipped,
         n_pairs=len(pairs),
+        n_narrow=len(narrow),
         n_kept=len(kept),
         rejected_a_b_quality=rejected,
     )
@@ -305,6 +383,8 @@ def check_fused(q: WorkQC, th: dict) -> dict:
 
 
 CHECKS = [
+    check_positions,
+    check_tile_overlap,
     check_missing_tiles,
     check_empty_tiles,
     check_channel_score,

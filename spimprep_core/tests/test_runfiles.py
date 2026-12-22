@@ -50,7 +50,6 @@ def first(synthetic, tmp_path_factory):
     root = tmp_path_factory.mktemp("first")
     src = root / "raw"
     shutil.copytree(synthetic[0], src)
-    (src / "measurementInfo.txt").write_text("[Stage]\nx = 1\n")
     pipeline.run_all(
         src,
         root / "out",
@@ -77,7 +76,8 @@ def test_saved_next_to_the_output(first):
     # only small files: no tiles, fused image or BaSiC samples
     assert not [n for n in names if ".zarr" in n or n.endswith((".npy", ".ims"))]
     assert not (first / "out_spimprep_incomplete").exists()
-    assert "x = 1" in (folder / "measurementInfo.txt").read_text()
+    info = "measurementInfo.txt"
+    assert (folder / info).read_bytes() == (first / "raw" / info).read_bytes()
 
 
 @pytest.mark.parametrize("name", ["b.ims", "b.ome.zarr"])
@@ -92,7 +92,7 @@ def test_reuse_gives_identical_voxels(first, tmp_path, monkeypatch):
     _no_fits(monkeypatch)
     moved = tmp_path / "elsewhere" / "tiles"
     shutil.copytree(first / "raw", moved)
-    (moved / "measurementInfo.txt").unlink()  # then the saved copy is kept
+    (moved / "measurementInfo.txt").unlink()  # then the saved copy is used
     args = ["run", str(moved), str(tmp_path / "again")]
     args += ["--reuse", str(first / "out_spimprep"), "-j", "4"]
     args += ["--format", "ome_zarr", "--format", "imaris"]

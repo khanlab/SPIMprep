@@ -308,6 +308,13 @@ def registration_section(q: WorkQC, cards) -> str:
             ),
         )
     ]
+    narrow = reg.get("narrow_pairs")
+    if narrow:
+        out.append(
+            f"<p class='sub'>{len(narrow)} neighbouring pairs overlap by too little to "
+            f"register ({min(p['overlap_px'] for p in narrow):g} px): these tiles are at "
+            "their stage positions relative to each other.</p>"
+        )
     pairs = reg.get("pairs")
     if pairs:
         px = float(np.mean(q.layout.spacing()[1:]))
@@ -837,6 +844,9 @@ def build(q: WorkQC, summary: dict, cfg: dict, title: str | None = None) -> str:
         ("tiles", f"{q.layout.n_tiles} ({nr} × {nc})"),
         ("channels", ", ".join(q.channels)),
     ]
+    ov = [f"{k} {v:g} px" for k, v in q.axis_overlap_px.items() if v is not None]
+    if ov:
+        cards.append(("tile overlap", ", ".join(ov)))
     parts = []
 
     def section(name, fn, *a):

@@ -81,6 +81,7 @@ rule mvstitcher_registration:
         n_parallel_pairwise_regs=config["multiview_stitcher"].get(
             "n_parallel_pairwise_regs", 64
         ),
+        min_overlap_px=config["multiview_stitcher"].get("min_overlap_px", 24),
         uri=get_output_ome_zarr_uri(),
         storage_provider_settings=workflow.storage_provider_settings,
     output:

@@ -145,7 +145,16 @@ def prepare(req: dict, roots, check_fn, defaults: dict | None = None) -> dict:
             raise RequestError(422, "exists", f"the output exists: {p}", "output")
     work = work or work_for(output, defaults.get("work_root"))
 
-    result = check_fn(input_dir, output, work, list(outputs), channels)
+    from ..io.blaze import allow_ome_positions
+
+    try:
+        allow_ome = allow_ome_positions(
+            {"positions_fallback": sets.get("import.positions_fallback")}
+        )
+    except ValueError as e:
+        raise RequestError(422, "bad_value", str(e), "set") from None
+    extra = {"allow_ome": True} if allow_ome else {}
+    result = check_fn(input_dir, output, work, list(outputs), channels, **extra)
     errors = [p for p in result["problems"] if p["level"] == "error"]
     if not result["ok"] or errors:
         text = "; ".join(p["text"] for p in errors) or "the input can't be read"
@@ -183,9 +192,16 @@ def run_args(p: dict, events_file) -> list[str]:
     return args
 
 
-def check_acquisition(input_dir, output, work, formats, channels) -> dict:
+def check_acquisition(
+    input_dir, output, work, formats, channels, allow_ome=False
+) -> dict:
     return check_mod.check_acquisition(
-        input_dir, output=output, work=work, formats=formats, channels=channels
+        input_dir,
+        output=output,
+        work=work,
+        formats=formats,
+        channels=channels,
+        allow_ome=allow_ome,
     )
 
 

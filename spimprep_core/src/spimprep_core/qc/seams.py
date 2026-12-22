@@ -128,7 +128,7 @@ def registered_overlaps(q, mismatch_channel):
                 mism[(int(ta), int(tb))] = mism[(int(tb), int(ta))] = abs(v)
     out = []
     pairs = inorm.face_neighbours(
-        inorm.pairwise_overlaps(boxes, np.array([0, 16, 16]) * sp), sp, sh[1:]
+        inorm.pairwise_overlaps(boxes, np.array([0, 4, 4]) * sp), sp, sh[1:]
     )
     for i, j, (lo, hi) in pairs:
         ext = (hi - lo) / sp

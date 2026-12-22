@@ -27,7 +27,7 @@ import zarr
 
 from .. import parallel
 from ..config import n_workers
-from ..io.blaze import read_blaze_layout
+from ..io.blaze import read_configured_layout
 from ..io.blaze_tif import BlazeTiff
 from ..io.tiff_tiles import RAW_TIFF, write_descriptor
 from ..layout import TileLayout
@@ -226,20 +226,24 @@ class ImportPlan:
         return [(t, c, z0) for z0 in zs for t in range(n_t) for c in range(n_c)]
 
 
-def plan_import(src_dir, work, cfg: dict, mode: str | None = None) -> ImportPlan:
+def plan_import(
+    src_dir, work, cfg: dict, mode: str | None = None, info_dir=None
+) -> ImportPlan:
     """Read the tile layout, open the source stacks and create WORK/raw.zarr
     (mode copy) or write WORK/raw_tiff.json (mode direct). mode: as
-    import_mode(cfg, src_dir) if None."""
+    import_mode(cfg, src_dir) if None. info_dir: see io.blaze."""
     icfg = cfg["import"]
     if icfg.get("format", "blaze") != "blaze":
         raise NotImplementedError(f"import format {icfg['format']!r}")
     work = Path(work)
     work.mkdir(parents=True, exist_ok=True)
-    layout = read_blaze_layout(
-        src_dir,
-        channels=icfg.get("channels") or None,
-        subset_tiles_x=icfg.get("subset_tiles_x") or None,
-        subset_tiles_y=icfg.get("subset_tiles_y") or None,
+    layout = read_configured_layout(src_dir, cfg, info_dir)
+    pos = layout.extra["positions"]
+    log.info(
+        "tile positions from %s: steps %s um, overlaps %s px",
+        pos["source"],
+        pos["step_um"],
+        pos["overlap_px"],
     )
     log.info(
         "%d tiles x %d channels (%s), tile shape %s, spacing %s um",
@@ -337,14 +341,15 @@ def finish_import(
         gb=total,
     )
     qc["mode"] = "direct" if direct else "copy"
+    qc["positions"] = layout.extra.get("positions")
     (work / "qc").mkdir(exist_ok=True)
     (work / IMPORT_QC_JSON).write_text(json.dumps(qc, indent=1))
     return qc
 
 
-def import_tiles(src_dir, work, cfg: dict) -> TileLayout:
+def import_tiles(src_dir, work, cfg: dict, info_dir=None) -> TileLayout:
     """Read the tile layout, then import all tiles into WORK/raw.zarr."""
-    plan = plan_import(src_dir, work, cfg)
+    plan = plan_import(src_dir, work, cfg, info_dir=info_dir)
     tasks = plan.tasks("z")
     t0 = time.time()
     results = parallel.run_tasks(

@@ -45,7 +45,7 @@ from . import provenance, readstats
 from .config import n_workers
 from .io import imaris
 from .io import omezarr
-from .io.blaze import MEASUREMENT_INFO
+from .io.measurement_info import MEASUREMENT_INFO, warn_fallback
 from .layout import TileLayout
 from .steps import flatfield as flatfield_step
 from .steps.fuse import fuse as fuse_step
@@ -114,7 +114,8 @@ def _copy_measurement_info(src_dir, work) -> None:
         shutil.copyfile(src, Path(work) / MEASUREMENT_INFO)
 
 
-def run_import(src_dir, work, cfg: dict):
+def run_import(src_dir, work, cfg: dict, info_dir=None):
+    """info_dir: folder with measurementInfo.txt, if not src_dir."""
     _prepare(cfg, work)
     _copy_measurement_info(src_dir, work)
     # a fresh import starts a new provenance record
@@ -122,9 +123,13 @@ def run_import(src_dir, work, cfg: dict):
     with events.step("import"), provenance.step(work, "import", cfg), timed_step(
         work, "import"
     ):
-        layout = import_tiles(src_dir, work, cfg)
+        layout = import_tiles(src_dir, work, cfg, info_dir)
     files = [f for t in layout.tiles for f in t.files]
-    provenance.update(work, inputs=provenance.input_listing(layout.source_dir, files))
+    provenance.update(
+        work,
+        inputs=provenance.input_listing(layout.source_dir, files),
+        tile_positions=layout.extra.get("positions"),
+    )
     return layout
 
 
@@ -143,7 +148,11 @@ def run_import_overlapped(src_dir, work, cfg: dict):
     ):
         layout, pre = overlap.import_overlapped(src_dir, work, cfg)
     files = [f for t in layout.tiles for f in t.files]
-    provenance.update(work, inputs=provenance.input_listing(layout.source_dir, files))
+    provenance.update(
+        work,
+        inputs=provenance.input_listing(layout.source_dir, files),
+        tile_positions=layout.extra.get("positions"),
+    )
     fit_s = pre.stats.get("flatfield_fit_s")
     if fit_s is not None:
         started = provenance.now()
@@ -452,7 +461,7 @@ def run_all(
     if saved is not None:
 
         def import_saved():
-            run_import(src_dir, work, cfg)
+            run_import(src_dir, work, cfg, info_dir=saved.info_dir)
             saved.after_import(work)
 
         steps = [
@@ -496,6 +505,7 @@ def run_all(
         raise
     files.finish()
     log.info("done in %.0fs: %s", time.time() - t0, timings)
+    warn_fallback(TileLayout.load(work).extra.get("positions"))
     if clean_work:
         for p in ("raw.zarr", flatfield_step.FLATCORR_ZARR):
             shutil.rmtree(work / p, ignore_errors=True)

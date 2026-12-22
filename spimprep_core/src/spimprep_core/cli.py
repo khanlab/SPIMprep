@@ -25,6 +25,7 @@ FLAG_KEYS = {
     "tiles_x": "import.subset_tiles_x",
     "tiles_y": "import.subset_tiles_y",
     "z_slab": "import.z_slab",
+    "allow_ome_positions": "import.positions_fallback",
     "device": "flatfield.device",
     "max_images": "flatfield.max_n_images",
     "write_corrected": "flatfield.write_corrected",
@@ -107,6 +108,15 @@ def _import_opts(p):
         help="only these tile indices (second index in the filenames)",
     )
     g.add_argument("--z-slab", type=int, help="z-planes per read (default 32)")
+    g.add_argument(
+        "--allow-ome-positions",
+        action="store_const",
+        const="ome",
+        default=None,
+        help="if measurementInfo.txt is missing or unreadable, use the tile "
+        "positions in the OME metadata, which can be wrong (default: stop); the "
+        "QC flags such a run",
+    )
 
 
 def _flatfield_opts(p):

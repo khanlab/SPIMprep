@@ -104,10 +104,24 @@ class SpimprepCLIConfig(PluginBase):
             required=True,
             help=("Set the input path"),
         )
+        self.try_add_argument(
+            group,
+            "--allow-ome-positions",
+            action="store_true",
+            default=False,
+            dest="allow_ome_positions",
+            help=(
+                "If measurementInfo.txt is missing or unreadable, use the tile "
+                "positions in the OME metadata, which can be wrong (default: stop)"
+            ),
+        )
 
     @bidsapp.hookimpl
     def update_cli_namespace(self, namespace: dict[str, Any], config: dict[str, Any]):
         """Add vars to config."""
+        if self.pop(namespace, "allow_ome_positions"):
+            config["import_blaze"]["positions_fallback"] = "ome"
+
         work_dir = self.pop(namespace, "work_dir")
 
         if work_dir == None:

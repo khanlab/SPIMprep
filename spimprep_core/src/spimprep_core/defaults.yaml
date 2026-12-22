@@ -17,6 +17,11 @@ import:
   channels: [] # stain names in channel order (C00, C01, ...); default: the channel ids
   subset_tiles_x: [] # optional tile indices (first index in the filename) to import
   subset_tiles_y: [] # optional tile indices (second index in the filename)
+  # tile positions come from measurementInfo.txt in the tile folder. If it is
+  # missing or unreadable: none (stop with an error) or ome (use the positions in
+  # the OME metadata, which are the planned ones and can be wrong; warns, and
+  # flags the run in the QC). Same as --allow-ome-positions
+  positions_fallback: none
   # factor applied to the raw intensities on import; 1.0: as acquired. The
   # flatfield correction, tile gains and fusion saturate at 65535 (they do not
   # wrap), so this is only useful to keep differences between pixels close to
@@ -77,6 +82,10 @@ registration:
   exclude_background_tiles: true # tiles without sample are not registered (identity)
   exclude_background_min_tiles: 8 # only with at least this many tiles
   quality_threshold: 0.6
+  # tile pairs that overlap by less than this (in-plane pixels, at the stage
+  # positions) are not registered: such strips give false matches. Tiles joined
+  # only by such pairs keep their stage positions relative to each other
+  min_overlap_px: 24
   n_parallel_pairwise_regs: 64
   registration_binning: {z: 4, y: 4, x: 4}
 
@@ -181,6 +190,7 @@ qc:
     min_pairs_kept: 0.5 # fraction of registration pairs that pass the quality filter
     max_median_residual_px: 2.0 # pair residuals after the global resolution, in-plane voxels
     max_residual_px: 10.0
+    min_overlap_px: 24 # overlap of neighbouring tiles in x or y, at the stage positions
     max_shift_overlap_fraction: 0.5 # registration shift between neighbours across
     # their seam, as a fraction of the overlap width
     gain_range: [0.67, 1.5] # per-tile gains (any channel) outside: flag

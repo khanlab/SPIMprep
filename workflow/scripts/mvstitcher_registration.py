@@ -1,6 +1,7 @@
 import json
 import os
 import pickle
+import sys
 
 import dask
 import dask.array as da
@@ -9,10 +10,20 @@ import matplotlib.pyplot as plt
 import numpy as np
 import zarr
 from dask.diagnostics import ProgressBar
-from multiview_stitcher import fusion, io, msi_utils, ngff_utils, registration
+from multiview_stitcher import (
+    fusion,
+    io,
+    msi_utils,
+    ngff_utils,
+    param_utils,
+    registration,
+)
 from multiview_stitcher import spatial_image_utils as si_utils
 from multiview_stitcher import vis_utils
 from skimage.filters import threshold_otsu
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+from lib.blaze_offsets import split_narrow_pairs  # noqa: E402
 
 matplotlib.use("agg")
 
@@ -137,10 +148,56 @@ for i_tile in metadata["chunks"]:
     msims.append(msim)
 
 
+# don't register pairs with too little overlap: they give false matches. Only
+# pass pairs when there are such (default: all overlapping ones)
+registration_opts = dict(snakemake.params.registration_opts)
+sel = [i for i in range(n_tiles) if contain_sample[i]]
+origins = [
+    (
+        -metadata["lookup_tile_offset_y"][f"tile-{metadata['chunks'][i]}_chan-{channel}_z-0000"],
+        metadata["lookup_tile_offset_x"][f"tile-{metadata['chunks'][i]}_chan-{channel}_z-0000"],
+    )
+    for i in sel
+]
+wide, narrow = split_narrow_pairs(
+    origins,
+    (metadata["physical_size_y"], metadata["physical_size_x"]),
+    darr.shape[-2:],
+    float(snakemake.params.get("min_overlap_px", 24)),
+)
+if narrow:
+    print(
+        f"WARNING: {len(narrow)} tile pairs overlap by too little to be registered; "
+        "those tiles keep their stage positions relative to each other",
+        flush=True,
+    )
+    registration_opts["pairs"] = wide
+
+
+def unregistered_result():
+    """Result (and empty plots) when there is no pair to register."""
+    for i in sel:
+        msi_utils.set_affine_transform(
+            msims[i],
+            param_utils.affine_to_xaffine(np.eye(4)),
+            transform_key=new_transform_key,
+            base_transform_key=curr_transform_key,
+        )
+    plots = []
+    for _ in range(2):
+        fig, ax = plt.subplots()
+        ax.set_title("no tile pairs with enough overlap to register")
+        plots.append((fig, ax))
+    return {
+        "pairwise_registration": {"summary_plot": plots[0]},
+        "groupwise_resolution": {"summary_plot": plots[1]},
+    }
+
+
 # exclude tiles containing only background from registration
 print("performing stitching registration")
 with dask.config.set(scheduler="threads"), ProgressBar():
-    reg_result = registration.register(
+    reg_result = unregistered_result() if narrow and not wide else registration.register(
         [msim for i, msim in enumerate(msims) if contain_sample[i]],
         reg_channel_index=reg_channel_index,
         transform_key=curr_transform_key,
@@ -151,7 +208,7 @@ with dask.config.set(scheduler="threads"), ProgressBar():
         n_parallel_pairwise_regs=snakemake.params.get("n_parallel_pairwise_regs", 64),
         return_dict=True,
         plot_summary=True,
-        **snakemake.params.registration_opts,
+        **registration_opts,
     )
 
 
