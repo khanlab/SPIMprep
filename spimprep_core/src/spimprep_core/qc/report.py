@@ -2,8 +2,8 @@
 
 Sections: automatic checks (summary.json), step timings, channel selection,
 flatfield models (BaSiC), registration (corrections, pair qualities and
-residuals), per-tile intensity gains, fused overview (z maximum projection)
-and full-resolution seam crops. Charts are inline SVG with hover tooltips and
+residuals), per-tile intensity gains, image quality of the raw tiles, fused
+overview (z maximum projection) and full-resolution seam crops. Charts are inline SVG with hover tooltips and
 data tables; images are embedded. Ported from the Snakemake pipeline's
 workflow/scripts/stitching_qc_report.py.
 """
@@ -489,6 +489,106 @@ def gains_section(q: WorkQC, cards) -> str:
     )
 
 
+def _pct(v) -> str:
+    """A fraction as %, readable from 1e-9 to 1."""
+    if v is None:
+        return "–"
+    if v == 0:
+        return "0"
+    return f"{v * 100:.3g}%" if v >= 1e-6 else f"{v * 100:.0e}%"
+
+
+def image_quality_section(q: WorkQC, cards) -> str:
+    iq = (q.image_quality or {}).get("channels")
+    if not iq:
+        return ""
+    return (
+        "<h2 id='quality'>Image quality</h2><p class='sub'>Measured on the raw tiles, "
+        "for information: these do not flag a check (qc/imagequality.json).</p>"
+        + _saturation_part(q, iq, cards)
+    )
+
+
+def _saturation_part(q: WorkQC, iq: dict, cards) -> str:
+    sat = {n: v["saturation"] for n, v in iq.items() if v.get("saturation")}
+    clip = {n: v["clipping"] for n, v in iq.items() if v.get("clipping")}
+    if not sat and not clip:
+        return ""
+    rows, maps = [], []
+    pos, nr, nc = q.grid
+    for name in iq:
+        s, c = sat.get(name) or {}, clip.get(name) or {}
+        worst = s.get("worst_tile")
+        rows.append(
+            (
+                name,
+                _pct(s.get("saturated_fraction")),
+                (
+                    "–"
+                    if worst is None
+                    else f"{_pct(s['worst_tile_fraction'])} (tile {worst})"
+                ),
+                fmt(s.get("n_tiles_saturated")),
+                fmt(s.get("source_max")),
+                fmt(s.get("source_max_voxels")),
+                _pct(c.get("clipped_fraction")),
+            )
+        )
+        if (s.get("worst_tile_fraction") or 0) < 1e-4:
+            continue  # nothing to see at 0.01% per step
+        ic = q.channels.index(name)
+        vals = {
+            t["index"]: t["saturated_fraction"][ic] * 100 for t in q.import_qc["tiles"]
+        }
+        vmax = max(vals.values())
+        grid = grid_from(
+            vals,
+            pos,
+            nr,
+            nc,
+            lambda t, v, name=name: f"{name} tile {t}: {_pct(v / 100)} of voxels saturated",
+        )
+        maps.append(
+            f"<h4>{esc(name)}: saturated voxels per tile, %</h4>"
+            + tile_map(
+                grid, lambda v, m=vmax: sequential_color(v, m), f"saturation {name}"
+            )
+        )
+    if sat:
+        cards.append(
+            (
+                "saturated voxels",
+                ", ".join(
+                    f"{n} {_pct(s['saturated_fraction'])}" for n, s in sat.items()
+                ),
+            )
+        )
+    values = {s.get("saturation_value") for s in sat.values()}
+    at = f" (value {', '.join(map(str, values))})" if values else ""
+    planes = {c.get("n_planes") for c in clip.values()}
+    return (
+        f"<h3>Saturation</h3><p class='sub'>Saturated: raw voxels at the camera's maximum{esc(at)}, "
+        "before any correction, over every voxel of the tiles. A large number of voxels at a highest value "
+        "below that means the camera saturates lower (import.saturation_value). "
+        "Clipped: voxels that were not saturated but that the flatfield and tile gains push above 65535"
+        + (f", estimated on {max(planes)} planes" if planes else "")
+        + ".</p>"
+        + table(
+            [
+                "channel",
+                "saturated",
+                "worst tile",
+                "tiles with any",
+                "highest value",
+                "voxels at it",
+                "clipped by corrections",
+            ],
+            rows,
+        )
+        + "".join(maps)
+    )
+
+
 def fused_section(q: WorkQC, reader) -> str:
     figs = []
     for k, m in enumerate(reader.mips()):
@@ -536,6 +636,7 @@ def build(q: WorkQC, summary: dict, cfg: dict, title: str | None = None) -> str:
     section("Flatfield", flatfield_section, q)
     section("Registration", registration_section, q, cards)
     section("Per-tile intensity gains", gains_section, q, cards)
+    section("Image quality", image_quality_section, q, cards)
     fused = q.fused_path
     if fused is not None and fused.exists():
         reader = None
@@ -561,6 +662,7 @@ def build(q: WorkQC, summary: dict, cfg: dict, title: str | None = None) -> str:
             ("flatfield", "flatfield"),
             ("registration", "registration"),
             ("gains", "gains"),
+            ("quality", "image quality"),
             ("fused", "fused"),
             ("seams", "seams"),
         )

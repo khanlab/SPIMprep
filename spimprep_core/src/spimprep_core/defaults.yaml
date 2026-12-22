@@ -18,6 +18,9 @@ import:
   # wrap), so this is only useful to keep differences between pixels close to
   # 65535 (e.g. 0.5, which halves all output intensities)
   intensity_rescaling: 1.0
+  # value at which the camera saturates, in the source files: voxels at or above
+  # it are counted during the import (qc/import.json, image-quality QC)
+  saturation_value: 65535
   z_slab: 32 # z-planes per read
   # copy: copy the tiles into WORK/raw.zarr (compressed) and read that.
   # direct: no copy; later steps read the source TIFFs in place (the import
@@ -179,6 +182,11 @@ qc:
     gain_range: [0.67, 1.5] # per-tile gains (any channel) outside: flag
     max_median_mismatch: 0.03 # overlap |log ratio| after gains, median (any channel)
     max_p90_mismatch: 0.15 # ... 90th percentile
+  # image-quality measurements of the raw tiles (WORK/qc/imagequality.json and
+  # the report). Reported only: they never flag a check
+  image_quality:
+    enabled: true
+    planes_per_tile: 8 # z planes sampled per tile (tissue search, clipping estimate)
   # full-resolution crops of the fused image around tile seams (report only)
   seams:
     n: 8 # seams shown (spread from the median to the largest mismatch after gains)

@@ -41,48 +41,78 @@ IMPORT_QC_JSON = "qc/import.json"
 _W: dict = {}
 
 
-def _init_worker(readers, out_path, rescale, z_slab, z_task):
+def _init_worker(readers, out_path, rescale, z_slab, z_task, saturation=65535):
     _W.update(readers=readers, out_path=out_path, rescale=rescale, z_slab=z_slab)
-    _W.update(z_task=z_task, out=None)
+    _W.update(z_task=z_task, out=None, saturation=saturation)
 
 
-def _import_slab(i_tile: int, ic: int, z0: int) -> int:
+def _merge_top(top, n_top, value, n) -> tuple[int, int]:
+    """Largest value and how many voxels have it, over two sets of voxels."""
+    if value > top:
+        return value, n
+    return top, n_top + (n if value == top else 0)
+
+
+def _import_slab(i_tile: int, ic: int, z0: int) -> tuple:
     if _W["out"] is None and _W["out_path"]:  # open once per worker process
         _W["out"] = zarr.open_array(_W["out_path"], mode="r+")
     reader = _W["readers"][(i_tile, ic)]
     z1 = min(z0 + _W["z_task"], reader.nz)
     # a task writes whole shards (z_task planes); read them z_slab at a time
     data = None
+    n_sat, raw_max, n_raw_max = 0, 0, 0
     for za in range(z0, z1, _W["z_slab"]):
         zb = min(za + _W["z_slab"], z1)
         part = reader.read(za, zb)
         if data is None:
             data = np.empty((z1 - z0,) + part.shape[1:], np.uint16)
+        if part.size:  # as acquired, before intensity_rescaling
+            top = int(part.max())
+            n_top = int(np.count_nonzero(part == top))
+            raw_max, n_raw_max = _merge_top(raw_max, n_raw_max, top, n_top)
+            if top == _W["saturation"]:
+                n_sat += n_top
+            elif top > _W["saturation"]:
+                n_sat += int(np.count_nonzero(part >= _W["saturation"]))
         if _W["rescale"] != 1.0:
             part = (part * np.float32(_W["rescale"])).astype(np.uint16)
         data[za - z0 : zb - z0] = part
     if _W["out_path"]:  # import.mode direct: statistics only
         _W["out"][i_tile, ic, z0:z1] = data
-    # per-slab statistics for the QC (empty or missing tiles)
+    # per-slab statistics for the QC (empty or missing tiles, saturation)
     return (
         data.nbytes,
         float(data.sum(dtype=np.float64)),
         int(data.max()) if data.size else 0,
         int(data.size - np.count_nonzero(data)),
         int(data.size),
+        n_sat,
+        raw_max,
+        n_raw_max,
     )
 
 
-def tile_stats(layout: TileLayout, tasks: list, results: list) -> dict:
-    """Per tile and channel: mean, max and fraction of zero voxels (import)."""
+def tile_stats(
+    layout: TileLayout, tasks: list, results: list, saturation: int = 65535
+) -> dict:
+    """Per tile and channel, over all voxels: mean, max and fraction of zeros of
+    the imported values; and of the source values (before intensity_rescaling)
+    the fraction at or above the camera's maximum (saturation), the maximum
+    and the number of voxels that have it. A pile-up at a maximum below
+    saturation means that the camera saturates lower than assumed."""
     n_t, n_c = layout.n_tiles, layout.n_channels
     acc = np.zeros((n_t, n_c, 4))  # sum, max, zeros, size
-    for (t, c, _), (_, s, mx, nz, n) in zip(tasks, results):
+    sat = np.zeros((n_t, n_c))
+    top = np.zeros((n_t, n_c, 2), np.int64)  # source maximum, voxels at it
+    for (t, c, _), (_, s, mx, nz, n, n_sat, raw_max, n_raw_max) in zip(tasks, results):
+        sat[t, c] += n_sat
+        top[t, c] = _merge_top(*top[t, c], raw_max, n_raw_max)
         acc[t, c] += (s, 0, nz, n)
         acc[t, c, 1] = max(acc[t, c, 1], mx)
     n = np.maximum(acc[..., 3], 1)
     return {
         "channels": list(layout.channels),
+        "saturation_value": int(saturation),
         "tiles": [
             {
                 "index": tile.index,
@@ -90,6 +120,10 @@ def tile_stats(layout: TileLayout, tasks: list, results: list) -> dict:
                 "mean": [round(float(v), 2) for v in acc[t, :, 0] / n[t]],
                 "max": [int(v) for v in acc[t, :, 1]],
                 "zero_fraction": [round(float(v), 5) for v in acc[t, :, 2] / n[t]],
+                # significant digits, not decimals: a few voxels in 1e9 count
+                "saturated_fraction": [float(f"{v:.4g}") for v in sat[t] / n[t]],
+                "source_max": [int(v) for v in top[t, :, 0]],
+                "source_max_voxels": [int(v) for v in top[t, :, 1]],
             }
             for t, tile in enumerate(layout.tiles)
         ],
@@ -166,10 +200,18 @@ class ImportPlan:
     shard: tuple
     z_slab: int
     rescale: float
+    saturation: int = 65535
 
     @property
     def initargs(self) -> tuple:
-        return (self.readers, self.out_path, self.rescale, self.z_slab, self.shard[0])
+        return (
+            self.readers,
+            self.out_path,
+            self.rescale,
+            self.z_slab,
+            self.shard[0],
+            self.saturation,
+        )
 
     def tasks(self, order: str = "z") -> list:
         """(tile, channel, z0) per shard row of planes. order "z": shard rows
@@ -265,10 +307,18 @@ def plan_import(src_dir, work, cfg: dict, mode: str | None = None) -> ImportPlan
         shard=shard,
         z_slab=int(icfg.get("z_slab", 32)),
         rescale=rescale,
+        saturation=int(icfg.get("saturation_value") or 65535),
     )
 
 
-def finish_import(work, layout: TileLayout, tasks, results, seconds: float) -> dict:
+def finish_import(
+    work,
+    layout: TileLayout,
+    tasks,
+    results,
+    seconds: float,
+    saturation: int = 65535,
+) -> dict:
     """Log the import rate, save layout.json and qc/import.json."""
     work = Path(work)
     total = sum(r[0] for r in results) / 1e9
@@ -281,7 +331,11 @@ def finish_import(work, layout: TileLayout, tasks, results, seconds: float) -> d
         total / max(seconds, 1e-9),
     )
     layout.save(work)
-    qc = dict(tile_stats(layout, tasks, results), seconds=round(seconds, 1), gb=total)
+    qc = dict(
+        tile_stats(layout, tasks, results, saturation),
+        seconds=round(seconds, 1),
+        gb=total,
+    )
     qc["mode"] = "direct" if direct else "copy"
     (work / "qc").mkdir(exist_ok=True)
     (work / IMPORT_QC_JSON).write_text(json.dumps(qc, indent=1))
@@ -302,5 +356,5 @@ def import_tiles(src_dir, work, cfg: dict) -> TileLayout:
         label="import",
         unit="tile slabs",
     )
-    finish_import(work, plan.layout, tasks, results, time.time() - t0)
+    finish_import(work, plan.layout, tasks, results, time.time() - t0, plan.saturation)
     return plan.layout

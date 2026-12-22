@@ -12,6 +12,7 @@ WORK/
   tilegains.npz          per-tile intensity gains
   qc/                    import.json, channelscores.json, registration.json,
                          tilegains.json, fusionstats.json, timings.json,
+                         imagequality.json (raw tiles, reported only),
                          summary.json (automatic checks, see spimprep_core.qc),
                          provenance.json (version, host, inputs, config and
                          timings of every step, see spimprep_core.provenance)

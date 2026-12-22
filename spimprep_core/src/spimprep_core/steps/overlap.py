@@ -476,7 +476,9 @@ def import_overlapped(src_dir, work, cfg: dict) -> tuple:
                 )
     import_s = time.time() - t0
     worker.import_done()
-    import_tiles.finish_import(work, layout, import_tasks, results, import_s)
+    import_tiles.finish_import(
+        work, layout, import_tasks, results, import_s, plan.saturation
+    )
     tw = time.time()
     worker.join()
     if worker.error is not None:
