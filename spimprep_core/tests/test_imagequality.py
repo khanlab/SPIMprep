@@ -201,6 +201,19 @@ def test_channel_shifts():
     assert flat is None
 
 
+def test_channel_shift_needs_agreement():
+    good = [(np.array([2.0, 0.1 * k, 0.0]), 0.4, 2.0) for k in range(8)]
+    chance = [
+        (np.array([40.0 * (-1) ** k, 9.0 * k, -20.0]), 0.2, 1.4) for k in range(8)
+    ]
+    weak = [(np.array([30.0, 0.0, 0.0]), 0.02, 1.0), None]
+    s = iq.channel_shift(range(13), good + chance[:3] + weak, "A")
+    assert s["measurable"] and (s["n_reliable"], s["n_blocks"]) == (11, 13)
+    assert s["shift_um_zyx"][0] == 2.0
+    s = iq.channel_shift(range(8), chance, "A")
+    assert not s["measurable"] and "disagree" in s["reason"]
+
+
 def _striped(contrast, n=24, side=224, seed=0):
     rng = np.random.default_rng(seed)
     texture = ndi.gaussian_filter(rng.standard_normal((n, side, side)), (0, 2, 2))

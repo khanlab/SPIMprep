@@ -52,11 +52,13 @@ MIN_SPOTS = 20
 MIN_BINS = 3
 TILE_PARTS = 4
 # channel shift: a block's shift counts if its correlation peak is this high and
-# stands out this much from the rest (on 9 scans, blocks of different places
-# never passed both with a shift far from the real one); blocks needed for a
-# channel
+# stands out this much from the rest. Checked on 15 scans with blocks of
+# different places: almost none pass with a wrong shift, but some do at high
+# zoom, so at least half of a channel's matched blocks must also agree with
+# their median (within AGREE_UM). Blocks needed for a channel:
 MIN_NCC = 0.1
 MIN_DISTINCT = 1.3
+AGREE_UM = 8.0
 MIN_SHIFT_BLOCKS = 5
 # reduction of the sampled planes for the tissue search
 _DS = 8
@@ -353,6 +355,15 @@ def channel_shift(tiles, results, reference: str) -> dict:
     }
     if not out["measurable"]:
         out["reason"] = "too few blocks where the two channels match"
+        return out
+    each = np.array([r[0] for rs in good.values() for r in rs])
+    off = np.linalg.norm(each - np.median(each, axis=0), axis=1)
+    if (off <= AGREE_UM).mean() < 0.5:
+        out["measurable"] = False
+        out["reason"] = (
+            "the matched blocks disagree (matches by chance, or a shift that "
+            "varies a lot)"
+        )
         return out
     per = {t: np.median([r[0] for r in rs], axis=0) for t, rs in good.items()}
     v = np.array(list(per.values()))

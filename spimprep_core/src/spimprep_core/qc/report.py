@@ -640,7 +640,11 @@ def _shift_part(iq: dict, cards) -> str:
         rows.append(
             (
                 n,
-                zyx(s["shift_um_zyx"]) if ok else "not measurable",
+                (
+                    zyx(s["shift_um_zyx"])
+                    if ok
+                    else f"not measurable: {s.get('reason', '')}"
+                ),
                 zyx(s["spread_um_zyx"], "") if ok else "–",
                 f"{s['n_reliable']} of {s['n_blocks']}",
                 s["n_tiles"],
