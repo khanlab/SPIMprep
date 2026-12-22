@@ -204,6 +204,13 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="delete the intermediate tile zarrs at the end",
     )
+    p.add_argument(
+        "--reuse",
+        metavar="FOLDER",
+        help="fuse again with the flatfield, transforms, gains and settings saved "
+        "by an earlier run of the same tiles (its <output>_spimprep folder), "
+        "instead of fitting them",
+    )
     for f in (
         _import_opts,
         _flatfield_opts,
@@ -409,7 +416,14 @@ def resolve_config(args) -> dict:
     work = getattr(args, "work", None)
     if args.command in ("import", "run", "convert"):
         work = None  # a fresh import starts from the defaults
-    return config_mod.load(work=work, config_files=args.config, overrides=overrides)
+    saved = None
+    if getattr(args, "reuse", None):
+        from .runfiles import saved_config
+
+        saved = saved_config(args.reuse)
+    return config_mod.load(
+        work=work, config_files=args.config, overrides=overrides, saved=saved
+    )
 
 
 def setup_logging(args) -> None:
@@ -471,6 +485,7 @@ def _run_command(args) -> int:
             work=args.work,
             clean_work=args.clean_work,
             formats=args.formats,
+            reuse=args.reuse,
         )
     elif args.command == "import":
         pipeline.run_import(args.input, args.work, cfg)

@@ -50,9 +50,11 @@ def load(
     work: str | os.PathLike | None = None,
     config_files: list | None = None,
     overrides: dict | None = None,
+    saved: dict | None = None,
 ) -> dict:
-    """defaults < WORK/config.yaml < config files < overrides (dotted keys)."""
-    cfg = defaults()
+    """defaults < saved (settings of an earlier run) < WORK/config.yaml < config
+    files < overrides (dotted keys)."""
+    cfg = deep_merge(defaults(), saved)
     if work is not None and (Path(work) / WORK_CONFIG).exists():
         cfg = deep_merge(cfg, yaml.safe_load((Path(work) / WORK_CONFIG).read_text()))
     for f in config_files or []:

@@ -7,6 +7,10 @@
 workers: auto
 # process start method: auto (fork on Linux, spawn on macOS/Windows), fork, spawn
 start_method: auto
+# `spimprep run`: keep the small files of the run (settings, tile positions,
+# transforms, flatfield profiles, gains, measurementInfo.txt, QC JSONs) next to
+# the output, in <output>_spimprep/; `spimprep run --reuse` fuses again from them
+save_run_files: true
 
 import:
   format: blaze

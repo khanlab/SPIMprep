@@ -188,6 +188,7 @@ Useful options (see `spimprep <command> --help`):
 | `--slab-z N` | `.ims`: z-planes per pass (memory ≈ N × Y × X × 2 bytes; default: the zarr chunk) |
 | `--staging-dir DIR\|work` | `.ims`: write to local disk first, then copy (for outputs on network drives) |
 | `--config FILE` | YAML settings file |
+| `--reuse FOLDER` (run) | fuse again with the fits saved by an earlier run (see [Fusing again](#fusing-again-later)) |
 | `--set key=value` | any setting, e.g. `--set fusion.output_chunksize={z: 128, y: 256, x: 256}` |
 
 `spimprep config` prints all settings and their defaults. Settings are applied
@@ -197,6 +198,45 @@ in this order, later ones winning:
 2. `WORK/config.yaml`, which records the settings last used;
 3. `--config` files;
 4. flags.
+
+### Files kept with the output
+
+`spimprep run` keeps the small files of the run next to the output, in
+`<output>_spimprep/` (`sample_spimprep/` for `sample.ims`), so they survive
+when the work directory is on temporary storage:
+
+| file | contents |
+|---|---|
+| `config.yaml` | all settings |
+| `layout.json` | tile positions used, voxel spacing, channels, source files |
+| `affines.npz` | registration transforms |
+| `tilegains.npz` | per-tile intensity gains |
+| `flatfield/channel-NN/` | BaSiC profiles and fit info |
+| `measurementInfo.txt` | the microscope's acquisition settings, if the source folder has this file |
+| `qc/*.json` | checks, residuals, statistics and [provenance](#provenance) |
+
+It holds no image data. During the run the folder is called
+`<output>_spimprep_incomplete` and is updated after every step; it gets its
+final name when the run has finished. A run that failed or was killed
+therefore leaves what it had under that name, and does not touch the files of
+an earlier finished run. `--set save_run_files=false` turns this off. The
+separate step commands don't write the folder; their files are in `WORK`.
+
+#### Fusing again later
+
+The folder and the raw tiles are enough to fuse again, without fitting the
+flatfield, registration or gains:
+
+```
+spimprep run /path/to/blaze_folder sample_v2.ims --reuse sample_spimprep
+```
+
+The raw tiles may have moved, but must have the same file names and shape
+(checked first). The saved settings are used, except those that depend on the
+computer (workers, devices, staging folder), and `--config`, `--set` and flags
+change them as usual. With unchanged settings the voxels are identical.
+Settings of the skipped fits have no effect (a warning lists them). Tile
+positions come from the saved `layout.json`, which the transforms belong to.
 
 ### Quality control
 
@@ -385,6 +425,7 @@ The API is in [docs/helper-api.md](docs/helper-api.md).
 | `flatcorr.zarr` | corrected tiles, only with `flatfield.write_corrected` (`--write-corrected`) |
 | `affines.npz` | registration affine per tile (`tile_<i>`, 4×4, world zyx in µm) |
 | `tilegains.npz` | per-tile intensity gains |
+| `measurementInfo.txt` | copy of the source's, if it has one |
 | `fused.ome.zarr` | fused image when only `.ims` output was asked for (deleted at the end) |
 | `qc/` | per-step QC (`import.json`, `channelscores.json`, `registration.json`, `tilegains.json`, `fusionstats.json`, `timings.json`), `summary.json` (checks), `report.html`, `provenance.json` |
 

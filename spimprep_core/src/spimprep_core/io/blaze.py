@@ -22,6 +22,9 @@ import xmltodict
 
 from ..layout import Tile, TileLayout
 
+# acquisition settings and stage positions, written by the microscope
+MEASUREMENT_INFO = "measurementInfo.txt"
+
 ZSTACK_RE = re.compile(
     r"^(?P<prefix>.+)_Blaze\[(?P<tilex>\d+) x (?P<tiley>\d+)\]_C(?P<channel>\d+)\.ome\.tif$"
 )
