@@ -50,7 +50,7 @@ source ./activate
 
 Run the workflow, using the `run.py` script:
 ```
-usage: run.py [-h] [--work-dir WORK_DIR] --output-bids-dir OUTPUT_BIDS_DIR --stains STAINS [STAINS ...] --subject SUBJECT [--acq ACQ] [--sample SAMPLE] --input-path INPUT_PATH [--help-snakemake]
+usage: run.py [-h] [--work-dir WORK_DIR] --output-bids-dir OUTPUT_BIDS_DIR --stains STAINS [STAINS ...] --subject SUBJECT [--acq ACQ] [--sample SAMPLE] --input-path INPUT_PATH [--allow-ome-positions] [--help-snakemake]
 
 options:
   -h, --help            show this help message and exit
@@ -64,12 +64,14 @@ options:
   --sample SAMPLE       Set the sample entity
   --input-path INPUT_PATH
                         Set the input path
+  --allow-ome-positions
+                        If measurementInfo.txt is missing or unreadable, use the tile positions in the OME metadata, which can be wrong (default: stop)
   --help-snakemake, --help_snakemake
                         Options to Snakemake can also be passed directly at the command-line, use this to print Snakemake usage
 
 
 
-usage: run.py [-h] [--work-dir WORK_DIR] --output-bids-dir OUTPUT_BIDS_DIR --stains STAINS [STAINS ...] --subject SUBJECT [--acq ACQ] [--sample SAMPLE] --input-path INPUT_PATH [--help-snakemake]
+usage: run.py [-h] [--work-dir WORK_DIR] --output-bids-dir OUTPUT_BIDS_DIR --stains STAINS [STAINS ...] --subject SUBJECT [--acq ACQ] [--sample SAMPLE] --input-path INPUT_PATH [--allow-ome-positions] [--help-snakemake]
 Note:  the following arguments are required: --output-bids-dir, --stains, --subject, --input-path
 ```
 
