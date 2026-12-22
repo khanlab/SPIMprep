@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import re
+import shutil
 from itertools import product
 from pathlib import Path
 
@@ -15,8 +16,66 @@ import numpy as np
 import tifffile
 
 from .io.blaze import ZSTACK_RE, read_ome_xml  # noqa: F401
+from .io.measurement_info import MEASUREMENT_INFO
 
 OME_TEMPLATE = """<?xml version="1.0" encoding="UTF-8"?><OME xmlns="http://www.openmicroscopy.org/Schemas/OME/2008-02" xmlns:ca="http://www.openmicroscopy.org/Schemas/CA/2008-02"><Image ID="Image:0" Name="synthetic"><Pixels ID="Pixels:0" DimensionOrder="XYZCT" PixelType="uint16" BigEndian="false" SizeX="{nx}" SizeY="{ny}" SizeZ="{nz}" SizeT="1" SizeC="{nc}" PhysicalSizeX="{sx:.6f}" PhysicalSizeY="{sy:.6f}" PhysicalSizeZ="{sz:.6f}"><TiffData FirstC="0"/></Pixels><ca:CustomAttributes><TileConfiguration TileConfiguration="{tileconfig}"/></ca:CustomAttributes></Image></OME>"""
+
+
+MEASUREMENT_INFO_TEMPLATE = """Measurement
+\tMeasurement mode\tMulti Color Mosaic Acquisition
+
+xyz-Table
+\tZ\t
+\t\tStart pos\t{z0:.2f} µm
+\t\tEnd pos\t{z1:.2f} µm
+\t\tNumber steps\t{nz}{sp}
+{tiling}
+Camera
+\tROI left\t0 
+
+Image sizes
+\tBlaze X\t{nx} pixel
+\tBlaze Y\t{ny} pixel
+\txyz-Table Z\t{nz} pixel
+
+Pixel sizes
+\tBlaze X\t{sx:.2f} µm
+\tBlaze Y\t{sy:.2f} µm
+\txyz-Table Z\t{sz:.2f} µm
+"""
+
+
+def measurement_info_text(
+    x, y, shape_zyx, spacing_zyx, overlap_px=(0, 0), overlap_first=False
+) -> bytes:
+    """A measurementInfo.txt as the acquisition software writes it. x, y: (start,
+    end, steps). overlap_first: the layout of newer versions, with the Overlap
+    block (indented by one tab less) before the X and Y blocks."""
+
+    def axis(name, v):
+        return (
+            f"\t{name}\t\n\t\tStart pos\t{v[0]:.4f} µm\n"
+            f"\t\tEnd pos\t{v[1]:.4f} µm\n\t\tNumber steps\t{v[2]} \n"
+        )
+
+    tab = "\t" if overlap_first else "\t\t"
+    overlap = f"\tOverlap\t\n{tab}X\t{overlap_px[0]} px\n{tab}Y\t{overlap_px[1]} px\n"
+    blocks = axis("X", x) + axis("Y", y)
+    nz, ny, nx = shape_zyx
+    sz, sy, sx = spacing_zyx
+    text = MEASUREMENT_INFO_TEMPLATE.format(
+        z0=0,
+        z1=(nz - 1) * sz,
+        tiling=overlap + blocks if overlap_first else blocks + overlap,
+        nx=nx,
+        ny=ny,
+        nz=nz,
+        sx=sx,
+        sy=sy,
+        sz=sz,
+        sp=" ",
+    )
+    return text.replace("\n", "\r\n").encode("latin-1")
 
 
 def blaze_name(prefix, tx, ty, c) -> str:
@@ -41,16 +100,17 @@ def write_stack(path, data: np.ndarray, description: str) -> None:
 
 
 def write_blaze_dataset(
-    out_dir, tiles: dict, stage_xy: dict, spacing_zyx, prefix="synth"
+    out_dir, tiles: dict, stage_xy: dict, spacing_zyx, prefix="synth", ome_xy=None
 ):
-    """tiles: {(tx, ty): array (c, z, y, x)}; stage_xy: {(tx, ty): (x, y)} in um.
-    tx/ty are two-digit strings."""
+    """tiles: {(tx, ty): array (c, z, y, x)}; stage_xy: {(tx, ty): (x, y)} in um,
+    on a regular grid (written to measurementInfo.txt); ome_xy: the positions in
+    the OME TileConfiguration, if others. tx/ty are two-digit strings."""
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     first = next(iter(tiles.values()))
     nc, nz, ny, nx = first.shape
     lines = ["3"]
-    for (tx, ty), (x, y) in stage_xy.items():
+    for (tx, ty), (x, y) in (ome_xy or stage_xy).items():
         for c in range(nc):
             lines.append(
                 f"{blaze_name(prefix, tx, ty, f'{c:02d}')};;({x:.6f}, {y:.6f},{c})"
@@ -68,6 +128,17 @@ def write_blaze_dataset(
     for (tx, ty), arr in tiles.items():
         for c in range(nc):
             write_stack(out / blaze_name(prefix, tx, ty, f"{c:02d}"), arr[c], xml)
+    first_row, last_row = min(stage_xy)[0], max(stage_xy)[0]
+    cols = sorted(ty for tx, ty in stage_xy if tx == first_row)
+    rows = sorted({tx for tx, _ in stage_xy})
+    x0, y0 = stage_xy[(first_row, cols[0])]
+    x1, y1 = stage_xy[(last_row, cols[-1])]
+    (out / MEASUREMENT_INFO).write_bytes(
+        # row 00 is at the end position in y
+        measurement_info_text(
+            (x0, x1, len(cols)), (y1, y0, len(rows)), (nz, ny, nx), spacing_zyx
+        )
+    )
     return out
 
 
@@ -115,11 +186,16 @@ def make_synthetic_blaze(
     flat_strength=0.35,
     seed=0,
     prefix="synth",
+    overlap_px=None,
+    ome_overlap_px=None,
 ) -> dict:
     """Write a tiled Blaze acquisition cut from a synthetic volume.
 
     The first tile index (tx) steps along world y, the second (ty) along world x,
-    as on the Blaze. Stage positions are the true positions plus jitter (um).
+    as on the Blaze. Stage positions (measurementInfo.txt) are a regular grid; the
+    tiles are really up to jitter_um off it (whole pixels, inside the volume).
+    overlap_px: (y, x), instead of the fraction overlap; ome_overlap_px: (y, x)
+    overlap of the positions in the OME metadata, if they are to be wrong.
     Returns ground truth: volume, true and stage tile origins (zyx um), flatfield.
 
     Keep jitter small relative to the tile step: multiview-stitcher's
@@ -130,29 +206,38 @@ def make_synthetic_blaze(
     nz, ny, nx = tile_shape
     sz, sy, sx = spacing_zyx
     n_tx, n_ty = grid
-    step_y = int(round(ny * (1 - overlap)))
-    step_x = int(round(nx * (1 - overlap)))
+    if overlap_px is None:
+        step_y = int(round(ny * (1 - overlap)))
+        step_x = int(round(nx * (1 - overlap)))
+    else:
+        step_y, step_x = ny - int(overlap_px[0]), nx - int(overlap_px[1])
     vol_shape = (nz, step_y * (n_tx - 1) + ny, step_x * (n_ty - 1) + nx)
     vol = synthetic_volume(vol_shape, n_channels, seed)
     flat = vignetting(ny, nx, flat_strength)
     tiles, stage, true_origins, stage_origins = {}, {}, [], []
+    ome = None if ome_overlap_px is None else {}
     for a, b in product(range(n_tx), range(n_ty)):
         tx, ty = f"{a:02d}", f"{b:02d}"
-        y0, x0 = a * step_y, b * step_x
+        grid_y, grid_x = a * step_y, b * step_x
+        y0, x0 = grid_y, grid_x
+        if (a, b) != (0, 0):
+            dy, dx = np.rint(rng.uniform(-jitter_um, jitter_um, 2) / (sy, sx))
+            y0 = int(np.clip(grid_y + dy, 0, vol_shape[1] - ny))
+            x0 = int(np.clip(grid_x + dx, 0, vol_shape[2] - nx))
         data = vol[:, :, y0 : y0 + ny, x0 : x0 + nx].astype(np.float32) * flat
         tiles[(tx, ty)] = np.clip(data, 0, 65535).astype(np.uint16)
         true_o = np.array([0.0, y0 * sy, x0 * sx])
-        jit = (
-            np.array([0.0, *rng.uniform(-jitter_um, jitter_um, 2)])
-            if (a, b) != (0, 0)
-            else np.zeros(3)
-        )
-        o = true_o + jit
+        o = np.array([0.0, grid_y * sy, grid_x * sx])
         # world origin (0, y, x) = (0, -stage_y, stage_x)
         stage[(tx, ty)] = (o[2], -o[1])
+        if ome is not None:
+            ome[(tx, ty)] = (
+                b * (nx - ome_overlap_px[1]) * sx,
+                -a * (ny - ome_overlap_px[0]) * sy,
+            )
         true_origins.append(true_o)
         stage_origins.append(o)
-    write_blaze_dataset(out_dir, tiles, stage, spacing_zyx, prefix)
+    write_blaze_dataset(out_dir, tiles, stage, spacing_zyx, prefix, ome)
     return {
         "volume": vol,
         "flatfield": flat,
@@ -169,7 +254,9 @@ def make_synthetic_blaze(
 
 def subset_blaze(src_dir, out_dir, tiles_x, tiles_y, z_range) -> Path:
     """Copy tiles (tiles_x x tiles_y) and planes z_range=(z0, z1) of a Blaze
-    z-stack acquisition, with the OME-XML trimmed to match."""
+    z-stack acquisition, with the OME-XML trimmed to match. measurementInfo.txt
+    is copied as it is, for the whole acquisition: import the subset with the
+    same --tiles-x and --tiles-y."""
     from .io.blaze_tif import BlazeTiff
 
     src, out = Path(src_dir), Path(out_dir)
@@ -201,6 +288,8 @@ def subset_blaze(src_dir, out_dir, tiles_x, tiles_y, z_range) -> Path:
     for p in files:
         data = BlazeTiff(str(p)).read(z0, z1)
         write_stack(out / p.name, data, xml)
+    if (src / MEASUREMENT_INFO).exists():
+        shutil.copyfile(src / MEASUREMENT_INFO, out / MEASUREMENT_INFO)
     return out
 
 

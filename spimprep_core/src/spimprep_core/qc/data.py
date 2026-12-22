@@ -104,20 +104,43 @@ class WorkQC:
         }
         return pos, len(rows), len(cols)
 
+    @property
+    def positions(self) -> dict:
+        """Where the tile positions came from (io.measurement_info)."""
+        return self.layout.extra.get("positions") or {}
+
     @cached_property
     def overlaps(self) -> list[Overlap]:
-        """Face-neighbour overlaps at stage positions."""
+        """Face-neighbour overlaps at stage positions, narrow ones too. None
+        of zero or negative width: axis_overlap_px has those."""
         lay = self.layout
         sp, sh = lay.spacing(), lay.shape_zyx
         boxes = inorm.tile_world_boxes(lay.origins(), sp, sh, [np.eye(4)] * lay.n_tiles)
         pairs = inorm.face_neighbours(
-            inorm.pairwise_overlaps(boxes, np.array([0, 16, 16]) * sp), sp, sh[1:]
+            inorm.pairwise_overlaps(boxes, np.array([0, 1, 1]) * sp), sp, sh[1:]
         )
         out = []
         for i, j, (lo, hi) in pairs:
             ext = (hi - lo) / sp
             axis = 1 if ext[1] / sh[1] < ext[2] / sh[2] else 2
             out.append(Overlap(lay.tiles[i].index, lay.tiles[j].index, lo, hi, axis))
+        return out
+
+    @cached_property
+    def axis_overlap_px(self) -> dict:
+        """{"x": px, "y": px}: smallest overlap of neighbouring tiles at the
+        stage positions (negative: a gap); None with a single column or row."""
+        pos, nr, nc = self.grid
+        at = {rc: self.tile_pos(t) for t, rc in pos.items()}
+        o, sp, sh = self.layout.origins(), self.layout.spacing(), self.layout.shape_zyx
+        out = {}
+        for name, ax, (dr, dc) in (("x", 2, (0, 1)), ("y", 1, (1, 0))):
+            v = [
+                sh[ax] - abs(o[at[(r + dr, c + dc)]][ax] - o[k][ax]) / sp[ax]
+                for (r, c), k in at.items()
+                if (r + dr, c + dc) in at
+            ]
+            out[name] = round(float(min(v)), 1) if v else None
         return out
 
     def tile_pos(self, index: int) -> int:

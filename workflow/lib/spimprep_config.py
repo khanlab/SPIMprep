@@ -4,7 +4,8 @@ The Blaze rules (workflow/rules/spimprep.smk) run the `spimprep` steps with a
 per-sample settings file made by core_config(). The pipeline's existing keys
 keep working:
 
-  import_blaze.{intensity_rescaling, z_slab, subset_tiles_x, subset_tiles_y}
+  import_blaze.{intensity_rescaling, z_slab, subset_tiles_x, subset_tiles_y,
+  positions_fallback}
                                           -> import.*
   stain_* columns of samples.tsv          -> import.channels
   basic_flatfield_corr.*                  -> flatfield.* (device auto: from `gpu`)
@@ -12,7 +13,7 @@ keep working:
   intensity_normalization                 -> same names
   multiview_stitcher.registration         -> registration.* (multiview-stitcher
                                              options, passed through)
-  multiview_stitcher.n_parallel_pairwise_regs -> registration.n_parallel_pairwise_regs
+  multiview_stitcher.{n_parallel_pairwise_regs, min_overlap_px} -> registration.*
   multiview_stitcher.fusion.{backend, n_workers, output_chunksize, dispatch}
                                           -> fusion.* (backend auto: from `gpu`)
   ome_zarr.omero_metadata.channels        -> ome_zarr.omero (colours, window)
@@ -81,6 +82,7 @@ def core_config(config: dict, stains: list, gpu: bool) -> dict:
     for k in ("subset_tiles_x", "subset_tiles_y"):
         if ib.get(k):
             imp[k] = [int(v) for v in ib[k]]
+    imp["positions_fallback"] = ib.get("positions_fallback") or "none"
     imp["channels"] = [str(s) for s in stains]
     c["import"] = imp
 
@@ -103,6 +105,8 @@ def core_config(config: dict, stains: list, gpu: bool) -> dict:
     reg = copy.deepcopy(ms.get("registration") or {})
     if ms.get("n_parallel_pairwise_regs") is not None:
         reg["n_parallel_pairwise_regs"] = int(ms["n_parallel_pairwise_regs"])
+    if ms.get("min_overlap_px") is not None:
+        reg["min_overlap_px"] = ms["min_overlap_px"]
     c["registration"] = deep_merge(c["registration"], reg)
 
     fus = ms.get("fusion") or {}

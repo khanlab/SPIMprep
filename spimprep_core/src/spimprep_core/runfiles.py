@@ -26,10 +26,12 @@ import yaml
 
 from . import config as config_mod
 from . import provenance
-from .io.blaze import MEASUREMENT_INFO, read_blaze_layout
+from .io.blaze import read_configured_layout
+from .io.measurement_info import MEASUREMENT_INFO, OME_TOLERANCE_UM
 from .layout import LAYOUT_JSON, TileLayout
 from .steps.flatfield import FLATFIELD_DIR, model_dir
 from .steps.gains import GAINS_NPZ, GAINS_QC_JSON
+from .steps.import_tiles import IMPORT_QC_JSON
 from .steps.channels import CHANNEL_JSON
 from .steps.register import AFFINES_NPZ
 
@@ -184,13 +186,12 @@ class Reuse:
             )
         self.saved = TileLayout.load(self.folder)
         self._check_files()
-        icfg = cfg["import"]
-        layout = read_blaze_layout(
-            src_dir,
-            channels=icfg.get("channels") or None,
-            subset_tiles_x=icfg.get("subset_tiles_x") or None,
-            subset_tiles_y=icfg.get("subset_tiles_y") or None,
-        )
+        # tiles copied without measurementInfo.txt: use the saved copy
+        self.info_dir = None
+        if not (Path(src_dir) / MEASUREMENT_INFO).exists():
+            if (self.folder / MEASUREMENT_INFO).exists():
+                self.info_dir = self.folder
+        layout = read_configured_layout(src_dir, cfg, self.info_dir)
         self._check_layout(layout)
         self._check_sizes(layout)
         self._warn_ignored()
@@ -312,9 +313,31 @@ class Reuse:
     def after_import(self, work) -> None:
         """The tile positions the saved transforms belong to, and where the
         fits came from, into WORK's layout and provenance."""
+        work = Path(work)
         new = TileLayout.load(work)
         self.saved.source_dir = new.source_dir
         if self.cfg["import"].get("channels"):
             self.saved.channels = new.channels
+        # where the positions used came from; runs before #137 didn't record it
+        # (they used the OME ones)
+        pos = dict(self.saved.extra.get("positions") or {"source": "unknown"})
+        diff = float(np.abs(self.saved.origins() - new.origins()).max())
+        pos["reused"] = True
+        pos["max_difference_to_source_um"] = round(diff, 2)
+        self.saved.extra["positions"] = pos
+        if diff > OME_TOLERANCE_UM:
+            log.warning(
+                "the reused tile positions differ from those of the source by up to "
+                "%.0f um; run without --reuse to use the source's",
+                diff,
+            )
         self.saved.save(work)
-        provenance.update(work, reused=json.loads(json.dumps(self._provenance)))
+        qc_json = work / IMPORT_QC_JSON
+        if qc_json.exists():
+            doc = json.loads(qc_json.read_text())
+            qc_json.write_text(json.dumps(dict(doc, positions=pos), indent=1))
+        provenance.update(
+            work,
+            reused=json.loads(json.dumps(self._provenance)),
+            tile_positions=pos,
+        )

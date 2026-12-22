@@ -18,6 +18,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ..io.measurement_info import SOURCE_OME
 from .paths import free_bytes
 
 WORK_RATIO = 0.45
@@ -66,13 +67,15 @@ def check_acquisition(
     work: str | None = None,
     formats=None,
     channels=None,
+    allow_ome=False,
 ) -> dict:
-    """The /api/check answer for a folder (already path-checked)."""
+    """The /api/check answer for a folder (already path-checked). allow_ome: as
+    import.positions_fallback: ome."""
     from ..io.blaze import read_blaze_layout
 
     problems = []
     try:
-        layout = read_blaze_layout(input_dir, channels=channels)
+        layout = read_blaze_layout(input_dir, channels=channels, allow_ome=allow_ome)
     except (OSError, ValueError, NotImplementedError, KeyError) as e:
         return {
             "ok": False,
@@ -90,6 +93,15 @@ def check_acquisition(
             "disk": None,
         }
 
+    positions = layout.extra["positions"]
+    if positions["source"] == SOURCE_OME:
+        problems.append(
+            {
+                "level": "warning",
+                "text": "tile positions from the OME metadata, which can be wrong: "
+                f"{positions['reason']}",
+            }
+        )
     src = Path(input_dir)
     nbytes = 0
     for t in layout.tiles:
@@ -107,6 +119,7 @@ def check_acquisition(
         "shape_zyx": layout.shape_zyx,
         "spacing_zyx_um": layout.spacing_um_zyx,
         "pixel_type": layout.extra.get("pixel_type"),
+        "overlap_px": positions["overlap_px"],
         "bytes": nbytes,
     }
 

@@ -1,10 +1,14 @@
 """UltraMicroscope Blaze (ImSpector) tiled OME-TIFF z-stacks: tile layout from
-the filenames and the OME-XML TileConfiguration of the first file.
+the filenames, stage positions from measurementInfo.txt.
 
 Files are named ``{prefix}_Blaze[{tilex} x {tiley}]_C{channel}.ome.tif``, one
 single-channel z-stack per tile and channel. Stage positions (micrometres) come
-from the ``TileConfiguration`` custom attribute, one line per file:
-``<filename>;;(x, y[, channel])``.
+from ``measurementInfo.txt`` next to the tiles (io.measurement_info). The
+``TileConfiguration`` attribute in the OME-XML (one line per file:
+``<filename>;;(x, y[, channel])``) and the files' own offsets hold the planned
+grid, which is wrong in some scans (issue #137): they are only compared with the
+positions used, or replace a missing measurementInfo.txt if that is allowed
+explicitly (import.positions_fallback: ome).
 
 Conventions (those of the former Snakemake import, kept so outputs match): tiles are numbered over
 product(tiles_x, tiles_y); the world origin of a tile is (z, y, x) =
@@ -21,9 +25,11 @@ import tifffile
 import xmltodict
 
 from ..layout import Tile, TileLayout
-
-# acquisition settings and stage positions, written by the microscope
-MEASUREMENT_INFO = "measurementInfo.txt"
+from .measurement_info import (  # noqa: F401
+    MEASUREMENT_INFO,
+    read_measurement_info,
+    tile_positions,
+)
 
 ZSTACK_RE = re.compile(
     r"^(?P<prefix>.+)_Blaze\[(?P<tilex>\d+) x (?P<tiley>\d+)\]_C(?P<channel>\d+)\.ome\.tif$"
@@ -50,13 +56,42 @@ def read_ome_xml(path) -> dict:
         return xmltodict.parse(tf.pages.first.description)
 
 
+def allow_ome_positions(icfg: dict) -> bool:
+    """import.positions_fallback: null / none (default) or ome."""
+    v = icfg.get("positions_fallback")
+    if v in (None, False, "", "none"):
+        return False
+    if v == "ome":
+        return True
+    raise ValueError(f"import.positions_fallback: {v!r} (none or ome)")
+
+
+def read_configured_layout(src_dir, cfg: dict, info_dir=None) -> TileLayout:
+    """read_blaze_layout with the settings of the import section."""
+    icfg = cfg["import"]
+    return read_blaze_layout(
+        src_dir,
+        channels=icfg.get("channels") or None,
+        subset_tiles_x=icfg.get("subset_tiles_x") or None,
+        subset_tiles_y=icfg.get("subset_tiles_y") or None,
+        allow_ome=allow_ome_positions(icfg),
+        info_dir=info_dir,
+    )
+
+
 def read_blaze_layout(
     src_dir,
     channels: list | None = None,
     subset_tiles_x: list | None = None,
     subset_tiles_y: list | None = None,
+    allow_ome: bool = False,
+    info_dir=None,
 ) -> TileLayout:
-    """Tile layout of a Blaze acquisition folder (tiled z-stacks)."""
+    """Tile layout of a Blaze acquisition folder (tiled z-stacks). Raises
+    MeasurementInfoError if the tile positions can't be read from
+    measurementInfo.txt, unless allow_ome (then: the OME positions).
+    info_dir: folder with measurementInfo.txt, if not src_dir.
+    extra["positions"] records the source, steps and overlaps."""
     src = Path(src_dir)
     names = sorted(p.name for p in src.iterdir() if p.name.endswith(".ome.tif"))
     if not names:
@@ -77,8 +112,10 @@ def read_blaze_layout(
     if len(prefixes) > 1:
         raise ValueError(f"several acquisitions (prefixes) in {src}: {prefixes}")
     prefix = prefixes[0]
-    tiles_x = _fmt_subset(subset_tiles_x, sorted({p["tilex"] for p in parsed}))
-    tiles_y = _fmt_subset(subset_tiles_y, sorted({p["tiley"] for p in parsed}))
+    found_x = sorted({p["tilex"] for p in parsed})
+    found_y = sorted({p["tiley"] for p in parsed})
+    tiles_x = _fmt_subset(subset_tiles_x, found_x)
+    tiles_y = _fmt_subset(subset_tiles_y, found_y)
     channel_ids = sorted({p["channel"] for p in parsed})
 
     def fname(tx, ty, c):
@@ -106,16 +143,27 @@ def read_blaze_layout(
         raise ValueError(f"OME SizeC={size_c} but found channels {channel_ids}")
 
     # stage positions, per tile (identical for all channels of a tile)
-    custom = image.get("ca:CustomAttributes", {})
-    config_text = custom.get("TileConfiguration", {}).get("@TileConfiguration", "")
-    positions = {}
+    custom = image.get("ca:CustomAttributes") or {}
+    config_text = (custom.get("TileConfiguration") or {}).get("@TileConfiguration", "")
+    ome_positions = {}
     for m in TILECONFIG_RE.finditer(config_text):
         nums = [float(v) for v in m.group("pos").split(",")]
-        positions.setdefault((m.group("tilex"), m.group("tiley")), nums[:2])
+        ome_positions.setdefault((m.group("tilex"), m.group("tiley")), nums[:2])
+    grid = list(product(tiles_x, tiles_y))
+    positions, record = tile_positions(
+        lambda: read_measurement_info(info_dir or src),
+        grid,
+        found_x,
+        found_y,
+        image_size_px=(shape_zyx[2], shape_zyx[1]),
+        pixel_size_um=(spacing[2], spacing[1]),
+        ome_positions=ome_positions,
+        subset_first=bool(subset_tiles_x),
+        subset_second=bool(subset_tiles_y),
+        allow_ome=allow_ome,
+    )
     tiles = []
-    for i, (tx, ty) in enumerate(product(tiles_x, tiles_y)):
-        if (tx, ty) not in positions:
-            raise ValueError(f"tile [{tx} x {ty}] not in the OME TileConfiguration")
+    for i, (tx, ty) in enumerate(grid):
         x, y = positions[(tx, ty)]
         tiles.append(
             Tile(
@@ -149,5 +197,6 @@ def read_blaze_layout(
             "tiles_x": tiles_x,
             "tiles_y": tiles_y,
             "pixel_type": pixels.get("@PixelType"),
+            "positions": record,
         },
     )

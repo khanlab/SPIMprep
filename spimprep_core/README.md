@@ -180,6 +180,7 @@ Useful options (see `spimprep <command> --help`):
 |---|---|
 | `-j N` | worker processes (default: all cores this process may use, e.g. a slurm allocation) |
 | `--tiles-x I ..`, `--tiles-y J ..` | import only these tiles (indices as in the filenames) |
+| `--allow-ome-positions` | without a usable `measurementInfo.txt`, use the tile positions in the OME metadata, which can be wrong ([more](#tile-positions)) |
 | `--rescale F` | intensity scaling on import (default 1.0: as acquired) |
 | `--no-flatfield` (run) | skip flatfield correction |
 | `--reg-channel NAME\|INDEX` | registration channel (default: chosen automatically) |
@@ -201,6 +202,29 @@ in this order, later ones winning:
 3. `--config` files;
 4. flags.
 
+### Tile positions
+
+The tile positions are read from `measurementInfo.txt`, which the acquisition
+software writes next to the tiles, so copy it along with them. The positions in
+the OME metadata of the TIFFs are not used: they hold a planned grid, and in some
+scans the stage moved by another step (the first cases found claimed 80 px of
+overlap where there were 8). If they differ, a warning says so, and
+`qc/import.json` records both.
+
+The run stops if `measurementInfo.txt` is missing or can't be read, or if its
+number of steps or image size does not match the files. With
+`--allow-ome-positions` (`import.positions_fallback: ome`) it then uses the OME
+positions, warns at the start and the end, and flags `tile_positions_source` in
+the QC. Check the seams and the size of such an output.
+
+To process a folder that has only some tiles of a scan, name them with
+`--tiles-x` and `--tiles-y`.
+
+Tile pairs that overlap by less than `registration.min_overlap_px` (24) are not
+registered, because such narrow strips give false matches: those tiles keep their
+stage positions relative to each other. There are no tile gains across them
+either. The QC flags such scans (`tile_overlap`).
+
 ### Files kept with the output
 
 `spimprep run` keeps the small files of the run next to the output, in
@@ -214,7 +238,7 @@ when the work directory is on temporary storage:
 | `affines.npz` | registration transforms |
 | `tilegains.npz` | per-tile intensity gains |
 | `flatfield/channel-NN/` | BaSiC profiles and fit info |
-| `measurementInfo.txt` | the microscope's acquisition settings, if the source folder has this file |
+| `measurementInfo.txt` | the acquisition settings and tile positions |
 | `qc/*.json` | checks, residuals, statistics and [provenance](#provenance) |
 
 It holds no image data. During the run the folder is called
@@ -238,7 +262,9 @@ The raw tiles may have moved, but must have the same file names and shape
 computer (workers, devices, staging folder), and `--config`, `--set` and flags
 change them as usual. With unchanged settings the voxels are identical.
 Settings of the skipped fits have no effect (a warning lists them). Tile
-positions come from the saved `layout.json`, which the transforms belong to.
+positions come from the saved `layout.json`, which the transforms belong to; if those differ
+from the source's `measurementInfo.txt` (e.g. a run made before spimprep read that
+file), the QC flags it.
 
 ### Quality control
 
@@ -259,12 +285,14 @@ controller or a notification:
 
 | check | flags when |
 |---|---|
+| `tile_positions_source` | the tile positions are not from `measurementInfo.txt` (`--allow-ome-positions`), or a reused run has others than the source |
+| `tile_overlap` | neighbouring tiles overlap by less than 24 px in x or y at the stage positions; the value is the smaller of the two, `details` has both |
 | `tiles_missing` | grid positions without a tile (inside the mosaic's rows × columns) |
 | `tiles_empty` | a tile is (nearly) all zero in every channel |
 | `channel_score` | the registration channel's overlap score or median NCC is low |
 | `registration_pairs` | too few tile pairs pass the registration quality filter |
 | `registration_residuals` | pairwise registrations disagree with the global solution (in-plane voxels) |
-| `tile_displacement` | registration moved neighbours apart by a large fraction of their overlap |
+| `tile_displacement` | registration moved neighbours apart by a large fraction of their overlap (the real one, from the tile positions) |
 | `gain_range` | a per-tile intensity gain is outside the range |
 | `overlap_mismatch` | intensities still differ in the overlaps after the gains |
 | `fused` | the fused output is missing |
@@ -545,4 +573,5 @@ spimprep_core/tests/regression/run_regression.sh BLAZE_DIR OUT_DIR   # Snakemake
 
 `python -m spimprep_core.testing` writes synthetic Blaze data
 (`synthetic OUT`). It also cuts small subsets of real acquisitions
-(`subset SRC OUT --tiles-x .. --tiles-y .. --z Z0 Z1`).
+(`subset SRC OUT --tiles-x .. --tiles-y .. --z Z0 Z1`; import those with the same
+`--tiles-x` and `--tiles-y`).

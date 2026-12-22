@@ -48,6 +48,7 @@ import_blaze:
   threads: 64 # cores for the import (I/O bound)
   subset_tiles_x: # optional list of tile indices (first index in filename) to import, e.g. for testing
   subset_tiles_y: # optional list of tile indices (second index in filename)
+  positions_fallback: none # tile positions come from measurementInfo.txt in the sample folder (or tar). If it is missing or unreadable: none (stop with an error) or ome (use the positions in the OME metadata, which can be wrong: warns, and flags it in the QC report). CLI: --allow-ome-positions
   intensity_rescaling: 1.0 # factor applied to the raw intensities on import (1.0: as acquired). The flatfield correction and tile gains saturate at 65535 rather than wrap; use e.g. 0.5 only to keep differences between pixels close to 65535 (halves all output intensities)
 
 import_prestitched:
@@ -122,6 +123,7 @@ multiview_stitcher:
       z: 4
       y: 4
       x: 4
+  min_overlap_px: 24 # tile pairs that overlap by less than this (in-plane pixels, at the stage positions) are not registered; those tiles keep their stage positions relative to each other
   n_parallel_pairwise_regs: 64 # pairwise regs run concurrently (38 pairs for 24 tiles: 8 -> 35 min, all -> 12 min at binning 2, 70 s at binning 4)
   fusion:
     backend: auto # auto (from `gpu`), cupy (GPU) or numpy (CPU)

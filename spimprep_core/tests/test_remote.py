@@ -51,10 +51,10 @@ def test_stage_source_subset_and_resume(synthetic, memfs, tmp_path, make_cfg):
     for p in sorted(src.iterdir()):
         fs.put_file(str(p), f"{root}/{p.name}")
     fs.pipe(f"{root}/notes.txt", b"not a tile")
-    fs.pipe(f"{root}/measurementInfo.txt", b"settings")
     cfg = make_cfg(**{"import.subset_tiles_x": [0]})
     staged = remote.stage_source(f"memory://{root}", tmp_path, cfg)
-    assert (staged / "measurementInfo.txt").read_bytes() == b"settings"
+    info = (src / "measurementInfo.txt").read_bytes()
+    assert (staged / "measurementInfo.txt").read_bytes() == info
     names = sorted(p.name for p in staged.glob("*.tif"))
     want = sorted(
         p.name for p in src.iterdir() if "_Blaze[00 x" in p.name and p.suffix == ".tif"
@@ -119,12 +119,12 @@ def test_run_remote_and_reuse(synthetic, memfs, tmp_path, make_cfg):
     fs, root = memfs
     for p in sorted(src.iterdir()):
         fs.put_file(str(p), f"{root}/src/{p.name}")
-    fs.pipe(f"{root}/src/measurementInfo.txt", b"settings")
     url = f"memory://{root}/out/a.ome.zarr"
     work = tmp_path / "work"
     pipeline.run_all(f"memory://{root}/src", url, make_cfg(), work=work)
     assert [p.name for p in tmp_path.iterdir()] == ["work"]
-    assert (work / "measurementInfo.txt").read_bytes() == b"settings"
+    info = (src / "measurementInfo.txt").read_bytes()
+    assert (work / "measurementInfo.txt").read_bytes() == info
     assert (work / "qc" / "report.html").exists()
     assert "download" in json.loads((work / "qc" / "timings.json").read_text())
 

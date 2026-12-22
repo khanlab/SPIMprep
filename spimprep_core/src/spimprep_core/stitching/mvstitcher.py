@@ -208,7 +208,32 @@ _NOT_MVS_OPTS = (
     "exclude_background_min_tiles",
     "quality_threshold",
     "n_parallel_pairwise_regs",
+    "min_overlap_px",
 )
+
+
+def split_narrow_pairs(tiles: TileSet, pairs, min_overlap_px) -> tuple:
+    """(pairs to register, narrow pairs) of pairs of tile indices: narrow ones
+    overlap at the stage positions by less than min_overlap_px in-plane pixels
+    in y or x. narrow: {(a, b): overlap in px}, a < b."""
+    lim = float(min_overlap_px or 0)
+    size = np.array(tiles.data.shape[-2:], float)
+    pos = np.asarray(tiles.origins, float)[:, 1:] / np.asarray(tiles.spacing)[1:]
+    keep, narrow = [], {}
+    for a, b in pairs:
+        ov = float((size - np.abs(pos[a] - pos[b])).min())
+        if ov < lim - 1e-6:
+            narrow[tuple(sorted((int(a), int(b))))] = round(ov, 1)
+        else:
+            keep.append((a, b))
+    return keep, narrow
+
+
+def face_pairs(tiles: TileSet, pairs) -> list:
+    """The pairs offset along one in-plane axis only (not diagonal)."""
+    size = np.array(tiles.data.shape[-2:], float)
+    pos = np.asarray(tiles.origins, float)[:, 1:] / np.asarray(tiles.spacing)[1:]
+    return [(a, b) for a, b in pairs if (np.abs(pos[a] - pos[b]) / size).min() < 0.5]
 
 
 def registration_options(opts: dict) -> dict:
@@ -290,6 +315,12 @@ class PairwisePrecompute:
             pairs = candidate_pairs(
                 msims, METADATA_KEY, self.reg_opts.get("overlap_tolerance")
             )
+            pairs, _ = split_narrow_pairs(tiles, pairs, opts.get("min_overlap_px"))
+        self.results: dict = {}  # (i, j) tile indices, i < j -> result
+        self.seconds = 0.0
+        self.edges: list = []
+        if not pairs:
+            return
         g = mv_graph.build_view_adjacency_graph_from_msims(
             self.msims_reg,
             transform_key=METADATA_KEY,
@@ -303,8 +334,6 @@ class PairwisePrecompute:
             or {},
         )
         self.edges = sorted(tuple(sorted(e)) for e in g.edges)
-        self.results: dict = {}  # (i, j) tile indices, i < j -> result
-        self.seconds = 0.0
 
     def ready(self, done) -> list:
         """Edges not computed yet whose two tiles are in done."""
@@ -370,6 +399,46 @@ class MultiviewStitcherBackend(StitchBackend):
         if pairwise is not None:
             reg_opts["pairwise_executor"] = pairwise.executor(sel, pre_stats)
         t0 = time.time()
+        narrow: list = []
+        if reg_opts.get("pairs") is None:
+            pairs = candidate_pairs(
+                [msims[i] for i in sel],
+                METADATA_KEY,
+                reg_opts.get("overlap_tolerance"),
+            )
+            log.info(
+                "%d candidate pairs (bounding boxes intersect) in %.1fs",
+                len(pairs),
+                time.time() - t0,
+            )
+            by_tile = {(sel[a], sel[b]): (a, b) for a, b in pairs}
+            keep, dropped = split_narrow_pairs(
+                tiles, by_tile, opts.get("min_overlap_px")
+            )
+            reg_opts["pairs"] = [by_tile[k] for k in keep]
+            narrow = [
+                {"a": a, "b": b, "overlap_px": dropped[(a, b)]}
+                for a, b in face_pairs(tiles, sorted(dropped))
+            ]
+            if narrow:
+                log.warning(
+                    "%d tile pairs overlap by less than %g px (as little as %g px) and "
+                    "are not registered; those tiles stay at their stage positions "
+                    "relative to each other",
+                    len(narrow),
+                    float(opts["min_overlap_px"]),
+                    min(p["overlap_px"] for p in narrow),
+                )
+            if narrow and not reg_opts["pairs"]:
+                return RegistrationResult(
+                    affines=np.stack([np.eye(4)] * tiles.n_tiles),
+                    info={
+                        "seconds": round(time.time() - t0, 1),
+                        "n_registered": 0,
+                        "pairs": [],
+                        "narrow_pairs": narrow,
+                    },
+                )
         # record every pairwise result before the quality filter drops some
         # (multiview-stitcher only returns the kept edges)
         from multiview_stitcher import mv_graph
@@ -382,18 +451,6 @@ class MultiviewStitcherBackend(StitchBackend):
             return filter_edges(g, *a, **kw)
 
         mv_graph.filter_edges = _recording_filter
-        if reg_opts.get("pairs") is None:
-            ts = time.time()
-            reg_opts["pairs"] = candidate_pairs(
-                [msims[i] for i in sel],
-                METADATA_KEY,
-                reg_opts.get("overlap_tolerance"),
-            )
-            log.info(
-                "%d candidate pairs (bounding boxes intersect) in %.1fs",
-                len(reg_opts["pairs"]),
-                time.time() - ts,
-            )
         try:
             with dask.config.set(scheduler="threads"):
                 out = registration.register(
@@ -429,6 +486,8 @@ class MultiviewStitcherBackend(StitchBackend):
             ]
         )
         info = {"seconds": round(time.time() - t0, 1), "n_registered": len(sel)}
+        if narrow:
+            info["narrow_pairs"] = narrow
         if pairwise is not None:
             info["pairwise_precomputed"] = dict(
                 pre_stats, seconds_before=round(pairwise.seconds, 1)

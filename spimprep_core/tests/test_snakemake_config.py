@@ -71,6 +71,20 @@ def test_orientation_opt_in(sc, smk_config):
     assert sc.core_config(c, ["A"], gpu=False)["ome_zarr"]["xyz_orientation"] == "RPI"
 
 
+def test_tile_position_settings(sc, smk_config):
+    cfg = sc.core_config(smk_config, ["A"], gpu=False)
+    assert cfg["import"]["positions_fallback"] == "none"
+    assert cfg["registration"]["min_overlap_px"] == 24
+    c = dict(
+        smk_config,
+        import_blaze=dict(smk_config["import_blaze"], positions_fallback="ome"),
+        multiview_stitcher=dict(smk_config["multiview_stitcher"], min_overlap_px=10),
+    )
+    cfg = sc.core_config(c, ["A"], gpu=False)
+    assert cfg["import"]["positions_fallback"] == "ome"
+    assert cfg["registration"]["min_overlap_px"] == 10
+
+
 def test_spimprep_core_block_wins(sc, smk_config):
     c = dict(smk_config)
     c["spimprep_core"] = {"fusion": {"backend": "numpy", "chunk_cache_mb": 64}}
