@@ -121,7 +121,7 @@ def test_reuse_keeps_the_saved_positions(first, tmp_path, make_cfg, monkeypatch)
     """The transforms belong to the saved tile positions, also if the current
     version reads other ones from the source."""
     _no_fits(monkeypatch)
-    read = runfiles.read_blaze_layout
+    read = runfiles.read_configured_layout
 
     def shifted(*a, **k):
         layout = read(*a, **k)
@@ -129,8 +129,10 @@ def test_reuse_keeps_the_saved_positions(first, tmp_path, make_cfg, monkeypatch)
             t.origin_um = [v + 5.0 * t.index for v in t.origin_um]
         return layout
 
-    monkeypatch.setattr(runfiles, "read_blaze_layout", shifted)
-    monkeypatch.setattr("spimprep_core.steps.import_tiles.read_blaze_layout", shifted)
+    monkeypatch.setattr(runfiles, "read_configured_layout", shifted)
+    monkeypatch.setattr(
+        "spimprep_core.steps.import_tiles.read_configured_layout", shifted
+    )
     out = tmp_path / "b.ome.zarr"
     cfg = make_cfg()
     pipeline.run_all(first / "raw", out, cfg, reuse=first / "out_spimprep")
