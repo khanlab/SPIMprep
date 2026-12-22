@@ -187,6 +187,12 @@ qc:
   image_quality:
     enabled: true
     planes_per_tile: 8 # z planes sampled per tile (tissue search, clipping estimate)
+    # blocks of tissue (about 64 x 512 x 256 voxels, zyx) for the z sharpness,
+    # channel shift and stripes, spread over x_bins ranges of tile
+    # positions along x (fewer if there are fewer tile columns)
+    blocks: 240
+    x_bins: 12
+    min_tissue: 0.5 # tissue fraction of a block
   # full-resolution crops of the fused image around tile seams (report only)
   seams:
     n: 8 # seams shown (spread from the median to the largest mismatch after gains)

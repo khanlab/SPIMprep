@@ -235,6 +235,9 @@ comparing scans; they do not flag a check:
 |---|---|
 | `saturation` | fraction of voxels at the camera's maximum (`import.saturation_value`, 65535) before any correction, over all voxels, with the worst tile; per tile in `qc/import.json` |
 | `clipping` | fraction of voxels that were not saturated but that the flatfield and tile gains push above 65535, estimated on `qc.image_quality.planes_per_tile` planes of each tile |
+| `z_sharpness` | FWHM of small bright spots along z and in x-y (µm), as a profile over positions across x (the light-sheet direction), with the worst/best ratio, and within the tiles (`within_tile`: four parts of the tile width, for the tiles at low and at high x). The light sheet's focus should be at the middle of every tile: a z width that rises from one edge to the other means it is not. Includes the size of the spots: compare within a stain, not between stains |
+| `channel_shift` | z, y, x shift (µm) of each channel from the registration channel: median over tiles, spread over tiles, per tile, and the match quality. A constant shift can be fixed after fusion, one that varies by tile can't be fixed as simply |
+| `stripes` | `stripe_contrast`: contrast of stripes along x (±15°) relative to the local intensity, beyond what the tissue has in other directions; `detail_contrast`: that of the fine structure in the other directions, which destriping should not lower. Fibres, vessels and layers along x also count as stripes |
 
 `source_max` and `source_max_voxels` give the highest raw value and how many
 voxels have it: many voxels at a value below 65535 mean that the camera
@@ -243,6 +246,15 @@ mind-spim-qc report the saturated fraction of crops of the fused image, which
 also contains clipped voxels and weighs overlaps differently, so the numbers
 are close but not equal. `spimprep qc` keeps earlier measurements when the raw
 tiles are gone, and `--set qc.image_quality.enabled=false` skips them.
+
+The last three are measured on `qc.image_quality.blocks` blocks of tissue spread
+over the sample, and have `measurable: false` with a `reason` when a channel has
+too few usable structures. Definitions shared with other tools: the spot widths
+are mind-spim-qc's (the same code ported, block size and spot criteria
+included; SPIMquant's `puncta_fwhm` selects spots differently), on raw tiles
+instead of the fused image and as a profile instead of two sides.
+`detail_contrast` is not SPIMquant's `sharpness`, which hardly changes when an
+image is smoothed across the stripes only.
 
 The limits are under `qc.thresholds` (`spimprep config`; change them with
 `--set qc.thresholds.min_pairs_kept=0.7`). The report shows the checks, step

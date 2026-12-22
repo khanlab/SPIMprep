@@ -506,6 +506,222 @@ def image_quality_section(q: WorkQC, cards) -> str:
         "<h2 id='quality'>Image quality</h2><p class='sub'>Measured on the raw tiles, "
         "for information: these do not flag a check (qc/imagequality.json).</p>"
         + _saturation_part(q, iq, cards)
+        + _sharpness_part(iq, cards)
+        + _shift_part(iq, cards)
+        + _stripes_part(iq)
+    )
+
+
+def _sharpness_part(iq: dict, cards) -> str:
+    zs = {n: v["z_sharpness"] for n, v in iq.items() if v.get("z_sharpness")}
+    if not zs:
+        return ""
+    ok = {n: z for n, z in zs.items() if z["measurable"]}
+    rows = []
+    for n, z in zs.items():
+        if n not in ok:
+            rows.append((n, f"not measurable: {z.get('reason', '')}", *["–"] * 7))
+            continue
+        a, b = z["z_fwhm_um"], z["xy_fwhm_um"]
+        rows.append(
+            (
+                n,
+                z["n_spots"],
+                fmt(a["median"], 1),
+                fmt(a["q25"], 1),
+                f"×{fmt(a['worst_best_ratio'])}",
+                fmt(b["median"], 1),
+                f"×{fmt(b['worst_best_ratio'])}",
+                *[
+                    " / ".join(
+                        fmt(q["z_fwhm_um"]["median"], 0)
+                        for q in z["within_tile"][side]["parts"]
+                    )
+                    for side in ("low_x", "high_x")
+                ],
+            )
+        )
+    out = [
+        "<h3>Z sharpness across x</h3><p class='sub'>Apparent width (FWHM, µm) of small bright spots along z and in "
+        "x-y, by position across the sample along x, the direction the light sheet travels. Worst/best: the widest "
+        "over the narrowest position (medians). A z width that changes across x while the x-y width does not means a "
+        "thicker or misaligned light sheet there. Within the tiles: the light sheet's focus should be at the middle of "
+        "every tile, so the z width should be lowest there and equal at the two edges. The widths include the size of the spots, so compare them within a "
+        "stain, not between stains.</p>",
+        table(
+            [
+                "channel",
+                "spots",
+                "z median",
+                "z lower quartile",
+                "z worst/best",
+                "x-y median",
+                "x-y worst/best",
+                "z within tiles, low x",
+                "z within tiles, high x",
+            ],
+            rows,
+        ),
+    ]
+    if ok:
+        cards.append(
+            (
+                "z width across x, worst/best",
+                ", ".join(
+                    f"{n} ×{fmt(z['z_fwhm_um']['worst_best_ratio'], 1)}"
+                    for n, z in ok.items()
+                ),
+            )
+        )
+        out.append(legend(["z", "x-y"]) + "<div class='imgrow'>")
+        for n, z in ok.items():
+            p = z["profile"]
+            x0 = p[0]["x_um"]
+            xs = [(b["x_um"] - x0) / 1000 for b in p]
+            ys = [
+                [np.nan if b[k]["median"] is None else b[k]["median"] for b in p]
+                for k in ("z_fwhm_um", "xy_fwhm_um")
+            ]
+            out.append(
+                "<figure>"
+                + line_chart(
+                    xs,
+                    [("z", ys[0]), ("x-y", ys[1])],
+                    "position along x (mm)",
+                    "FWHM (µm)",
+                    width=360,
+                    height=200,
+                )
+                + f"<figcaption>{esc(n)}</figcaption></figure>"
+            )
+        out.append("</div>")
+        out.append(
+            details(
+                "profiles",
+                table(
+                    [
+                        "channel",
+                        "x (stage, µm)",
+                        "spots",
+                        "z median",
+                        "z lower quartile",
+                        "x-y median",
+                    ],
+                    [
+                        (
+                            n,
+                            fmt(b["x_um"], 0),
+                            b["n_spots"],
+                            fmt(b["z_fwhm_um"]["median"], 1),
+                            fmt(b["z_fwhm_um"]["q25"], 1),
+                            fmt(b["xy_fwhm_um"]["median"], 1),
+                        )
+                        for n, z in ok.items()
+                        for b in z["profile"]
+                    ],
+                ),
+            )
+        )
+    return "".join(out)
+
+
+def _shift_part(iq: dict, cards) -> str:
+    sh = {n: v["channel_shift"] for n, v in iq.items() if v.get("channel_shift")}
+    if not sh:
+        return ""
+    ref = next(iter(sh.values()))["reference"]
+
+    def zyx(v, sign="+"):
+        return ", ".join(f"{x:{sign}.1f}" for x in v)
+
+    rows = []
+    for n, s in sh.items():
+        ok = s["measurable"]
+        rows.append(
+            (
+                n,
+                zyx(s["shift_um_zyx"]) if ok else "not measurable",
+                zyx(s["spread_um_zyx"], "") if ok else "–",
+                f"{s['n_reliable']} of {s['n_blocks']}",
+                s["n_tiles"],
+                fmt(s["median_ncc"]),
+            )
+        )
+    done = {n: s for n, s in sh.items() if s["measurable"]}
+    if done:
+        cards.append(
+            (
+                f"shift from {ref} (z, y, x)",
+                "; ".join(f"{n} {zyx(s['shift_um_zyx'])} µm" for n, s in done.items()),
+            )
+        )
+    return (
+        f"<h3>Shift between channels</h3><p class='sub'>Position of the same tissue in each channel minus that in "
+        f"{esc(ref)}, the registration channel, whose transforms are applied to every channel: z, y, x in µm. Median "
+        "over tiles, and the spread over tiles (1.4826 × median absolute deviation). A constant shift can be fixed "
+        "after fusion; one with a large spread cannot. Blocks where the two stains share too little structure to "
+        "match are left out (match quality: correlation of the fine detail).</p>"
+        + table(
+            [
+                "channel",
+                "shift z, y, x (µm)",
+                "spread z, y, x (µm)",
+                "blocks matched",
+                "tiles",
+                "median correlation",
+            ],
+            rows,
+        )
+        + (
+            details(
+                "per tile",
+                table(
+                    ["channel", "tile", "shift z, y, x (µm)", "blocks", "correlation"],
+                    [
+                        (
+                            n,
+                            t["index"],
+                            zyx(t["shift_um_zyx"]),
+                            t["n_blocks"],
+                            fmt(t["ncc"]),
+                        )
+                        for n, s in done.items()
+                        for t in s["tiles"]
+                    ],
+                ),
+            )
+            if done
+            else ""
+        )
+    )
+
+
+def _stripes_part(iq: dict) -> str:
+    st = {n: v["stripes"] for n, v in iq.items() if v.get("stripes")}
+    if not st:
+        return ""
+    rows = []
+    for n, s in st.items():
+        if not s["measurable"]:
+            rows.append((n, f"not measurable: {s.get('reason', '')}", "–", "–"))
+            continue
+        rows.append(
+            (
+                n,
+                f"{s['stripe_contrast'] * 100:.2f}%",
+                f"{s['stripe_contrast_p90'] * 100:.2f}%",
+                f"{s['detail_contrast'] * 100:.2f}%",
+            )
+        )
+    return (
+        "<h3>Stripes</h3><p class='sub'>Contrast of stripes along x (the light-sheet direction, ±15°), as a fraction of "
+        "the local intensity, beyond what the tissue has in other directions. Fibres, vessels and layers along x also "
+        "count. Detail contrast is that of the fine structure in the other directions: a destriping method should "
+        "lower the stripe contrast without lowering the detail contrast.</p>"
+        + table(
+            ["channel", "stripe contrast", "in the worst tenth", "detail contrast"],
+            rows,
+        )
     )
 
 
