@@ -1,5 +1,6 @@
-"""Stitching QC: automatic pass/flag checks (WORK/qc/summary.json) and a
-self-contained HTML report. ``spimprep qc WORK [REPORT]``; ``spimprep run``
+"""Stitching QC: automatic pass/flag checks (WORK/qc/summary.json), image-quality
+measurements (WORK/qc/imagequality.json, reported only) and a self-contained
+HTML report. ``spimprep qc WORK [REPORT]``; ``spimprep run``
 runs it at the end (qc.enabled, qc.report)."""
 
 from __future__ import annotations
@@ -7,6 +8,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+from . import imagequality
 from .checks import SUMMARY_JSON, evaluate, write_summary
 from .data import WorkQC
 
@@ -24,6 +26,10 @@ def run(work, report=None, cfg: dict | None = None, fused=None, title=None) -> d
 
     work = Path(work)
     cfg = cfg if cfg is not None else config_mod.load(work=work)
+    try:
+        imagequality.run(work, cfg)
+    except Exception as e:  # noqa: BLE001 (must not lose the checks and report)
+        log.warning("image quality could not be measured: %s", e, exc_info=True)
     q = WorkQC(work, fused=fused)
     summary = evaluate(q, cfg)
     if report is not False:

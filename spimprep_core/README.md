@@ -227,6 +227,23 @@ controller or a notification:
 | `overlap_mismatch` | intensities still differ in the overlaps after the gains |
 | `fused` | the fused output is missing |
 
+Image quality is measured on the raw tiles and written to
+`qc/imagequality.json` (per channel) and the report. These numbers are for
+comparing scans; they do not flag a check:
+
+| measurement | what it is |
+|---|---|
+| `saturation` | fraction of voxels at the camera's maximum (`import.saturation_value`, 65535) before any correction, over all voxels, with the worst tile; per tile in `qc/import.json` |
+| `clipping` | fraction of voxels that were not saturated but that the flatfield and tile gains push above 65535, estimated on `qc.image_quality.planes_per_tile` planes of each tile |
+
+`source_max` and `source_max_voxels` give the highest raw value and how many
+voxels have it: many voxels at a value below 65535 mean that the camera
+saturates lower, so set `import.saturation_value` to it. SPIMquant and
+mind-spim-qc report the saturated fraction of crops of the fused image, which
+also contains clipped voxels and weighs overlaps differently, so the numbers
+are close but not equal. `spimprep qc` keeps earlier measurements when the raw
+tiles are gone, and `--set qc.image_quality.enabled=false` skips them.
+
 The limits are under `qc.thresholds` (`spimprep config`; change them with
 `--set qc.thresholds.min_pairs_kept=0.7`). The report shows the checks, step
 timings, channel scores, flatfields, registration corrections, pair qualities
@@ -386,7 +403,7 @@ The API is in [docs/helper-api.md](docs/helper-api.md).
 | `affines.npz` | registration affine per tile (`tile_<i>`, 4×4, world zyx in µm) |
 | `tilegains.npz` | per-tile intensity gains |
 | `fused.ome.zarr` | fused image when only `.ims` output was asked for (deleted at the end) |
-| `qc/` | per-step QC (`import.json`, `channelscores.json`, `registration.json`, `tilegains.json`, `fusionstats.json`, `timings.json`), `summary.json` (checks), `report.html`, `provenance.json` |
+| `qc/` | per-step QC (`import.json`, `channelscores.json`, `registration.json`, `tilegains.json`, `fusionstats.json`, `timings.json`), `imagequality.json`, `summary.json` (checks), `report.html`, `provenance.json` |
 
 `--clean-work` (with `run`) deletes the tile zarr(s) at the end.
 

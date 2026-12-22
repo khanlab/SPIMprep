@@ -47,6 +47,7 @@ class WorkQC:
         self.channels_qc = _json(self.qc_dir / "channelscores.json")
         self.registration = _json(self.qc_dir / "registration.json")
         self.gains = _json(self.qc_dir / "tilegains.json")
+        self.image_quality = _json(self.qc_dir / "imagequality.json")
         self.fusion = _json(self.qc_dir / "fusionstats.json")
         self.timings = _json(self.qc_dir / "timings.json") or {}
         self._fused = fused
