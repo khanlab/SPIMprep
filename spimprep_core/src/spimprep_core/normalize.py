@@ -11,8 +11,8 @@ transforms over the view adjacency graph:
     groupwise: minimise sum_ij w_ij (g_i - g_j - r_ij)^2, with mean(g) = 0
     apply:     I_i <- I_i * exp(-g_i)
 
-Shared with the Snakemake pipeline (workflow/lib/intensity_normalization.py);
-written to be portable to multiview-stitcher.
+Also used by the Snakemake pipeline (through the `spimprep` steps); written to be
+portable to multiview-stitcher.
 
 Tile geometry: tile i has metadata origin o_i (world, zyx), spacing s (zyx) and a
 registration affine A_i (4x4, zyx, world -> world); a pixel index p maps to world

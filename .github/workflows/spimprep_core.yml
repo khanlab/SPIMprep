@@ -1,14 +1,26 @@
 ---
+# Pushes and pull requests are tested on Linux and Windows. macOS runners are
+# slow to get and we don't deploy on macOS, so it is only tested weekly (on main)
+# and in manual runs, e.g. to check a branch before merging or a release:
+#   gh workflow run spimprep_core.yml --ref <branch>
 name: spimprep-core (standalone)
 on:
   push:
     paths:
       - "spimprep_core/**"
       - ".github/workflows/spimprep_core.yml"
+      # the Snakemake config translation and tile offsets are tested here
+      - "workflow/lib/**"
+      - "config/config.yml"
   pull_request:
     paths:
       - "spimprep_core/**"
       - ".github/workflows/spimprep_core.yml"
+      # the Snakemake config translation and tile offsets are tested here
+      - "workflow/lib/**"
+      - "config/config.yml"
+  schedule:
+    - cron: "23 7 * * 0" # Sundays
   workflow_dispatch:
     inputs:
       site_ref:
@@ -21,7 +33,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # macOS: weekly and manual runs only (see the top of this file)
+        os: ${{ fromJSON(contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name) && '["ubuntu-latest", "macos-latest", "windows-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -52,7 +65,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # macOS: weekly and manual runs only (see the top of this file)
+        os: ${{ fromJSON(contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name) && '["ubuntu-latest", "macos-latest", "windows-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

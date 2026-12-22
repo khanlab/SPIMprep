@@ -3,8 +3,8 @@
 Library function ``zarr_to_ims``; from the command line use
 ``spimprep convert in.ome.zarr out.ims`` (or ``--format imaris`` with ``run`` /
 ``fuse``). Pure Python dependencies only (numpy, zarr, h5py); runs on Linux,
-macOS and Windows. Same writer as ``workflow/lib/ims_writer.py`` of the
-Snakemake pipeline (the two produce identical files).
+macOS and Windows. The Snakemake pipeline uses it too (``spimprep convert``,
+rule spimprep_imaris).
 
 The layout mirrors files written by ImarisConvert 11:
 

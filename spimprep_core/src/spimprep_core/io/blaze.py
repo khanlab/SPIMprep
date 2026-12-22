@@ -10,7 +10,7 @@ grid, which is wrong in some scans (issue #137): they are only compared with the
 positions used, or replace a missing measurementInfo.txt if that is allowed
 explicitly (import.positions_fallback: ome).
 
-Conventions (same as the Snakemake pipeline): tiles are numbered over
+Conventions (those of the former Snakemake import, kept so outputs match): tiles are numbered over
 product(tiles_x, tiles_y); the world origin of a tile is (z, y, x) =
 (0, -stage_y, stage_x).
 """

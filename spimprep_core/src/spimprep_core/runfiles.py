@@ -62,13 +62,14 @@ def run_files(work) -> list:
 class RunFiles:
     """Saves WORK's small files next to the output during a run. Only files
     written since this object was made are saved: a work directory used before
-    may hold files of another run."""
+    may hold files of another run. folder None: nothing is saved."""
 
     def __init__(self, work, folder, cfg: dict):
         self.work = Path(work)
-        self.folder = Path(folder)
-        self.partial = self.folder.with_name(self.folder.name + "_incomplete")
-        self.enabled = bool(cfg.get("save_run_files", True))
+        self.enabled = folder is not None and bool(cfg.get("save_run_files", True))
+        if folder is not None:
+            self.folder = Path(folder)
+            self.partial = self.folder.with_name(self.folder.name + "_incomplete")
         self._first = True
         config_mod.save(cfg, work)
         # the file system's own clock (it can differ from this computer's)

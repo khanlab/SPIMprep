@@ -303,7 +303,7 @@ def test_snakemake_offsets(narrow, tmp_path, monkeypatch):
     if not (workflow / "lib" / "blaze_offsets.py").exists():
         pytest.skip("not in a source checkout")
     monkeypatch.syspath_prepend(str(workflow))
-    from lib.blaze_offsets import split_narrow_pairs, tile_offsets
+    from lib.blaze_offsets import tile_offsets
     from lib.measurement_info import MeasurementInfoError, read_measurement_info
 
     from spimprep_core.io.blaze import read_ome_xml
@@ -326,9 +326,6 @@ def test_snakemake_offsets(narrow, tmp_path, monkeypatch):
     ]
     np.testing.assert_allclose(got, truth["true_origins"][:, 1:], atol=0.01)
     assert o["tile_positions"]["source"] == "measurementInfo"
-    wide, thin = split_narrow_pairs(got, (1.0, 1.0), (192, 160), 24)
-    assert wide == [(0, 3), (1, 4), (2, 5)]
-    assert {(0, 1), (1, 2), (3, 4), (4, 5)} <= set(thin)
     # a subset numbers its own tiles
     sub = offsets(src, tiles_y=["02"])
     assert sub["lookup_tile_offset_x"]["tile-1_chan-00_z-0000"] == 304.0

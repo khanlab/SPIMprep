@@ -1,4 +1,4 @@
-"""Check a full-size .ims written by lib/ims_writer.py against its source OME-Zarr.
+"""Check a full-size .ims written by spimprep_core (spimprep convert) against its source OME-Zarr.
 
 - level 0: random chunks are bit-identical to the zarr (and padding is zero)
 - level r>0: random blocks equal the 2x2x2 truncated mean of level r-1

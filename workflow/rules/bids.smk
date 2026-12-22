@@ -61,3 +61,16 @@ rule create_samples_tsv:
     localrule: True
     script:
         "../scripts/create_samples_tsv.py"
+
+
+rule bids_ignore:
+    output:
+        bids_toplevel(root, ".bidsignore"),
+    log:
+        "logs/bids_ignore.log",
+    localrule: True
+    params:
+        patterns=["*.ims"],
+    run:
+        with open(output[0], "w") as fp:
+            fp.write("\n".join(params.patterns) + "\n")

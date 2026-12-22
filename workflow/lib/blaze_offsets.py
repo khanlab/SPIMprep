@@ -1,10 +1,9 @@
 """Tile offsets of a Blaze acquisition for the metadata JSON: x and y from
 measurementInfo.txt (lib/measurement_info.py), not from the OME metadata, which
-holds the planned grid; and the tile pairs that overlap by too little to register."""
+holds the planned grid. The stitching itself reads them in spimprep_core."""
 
 import re
 
-import numpy as np
 from lib.measurement_info import tile_positions
 
 ZSTACK = (
@@ -86,17 +85,3 @@ def tile_offsets(
         out["lookup_tile_offset_z"][key] = z
     out["tile_positions"] = record
     return out
-
-
-def split_narrow_pairs(origins, spacing, shape_yx, min_overlap_px):
-    """(wide, narrow) lists of the overlapping tile pairs (a, b), a < b; narrow
-    ones overlap by less than min_overlap_px in-plane pixels in y or x."""
-    pos = np.asarray(origins, float)[:, -2:] / np.asarray(spacing, float)[-2:]
-    wide, narrow = [], []
-    for a in range(len(pos)):
-        for b in range(a + 1, len(pos)):
-            overlap = (np.asarray(shape_yx, float) - np.abs(pos[a] - pos[b])).min()
-            if overlap <= 0:
-                continue
-            (narrow if overlap < min_overlap_px - 1e-6 else wide).append((a, b))
-    return wide, narrow
