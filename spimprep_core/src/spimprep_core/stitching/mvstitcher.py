@@ -584,6 +584,8 @@ class MultiviewStitcherBackend(StitchBackend):
             dict(osp["spacing"]),
         )
         method = resolve_method(tiles, affines, osp, opts)
+        if opts.get("x_weights") and method != "translation":
+            raise ValueError("x_weights needs translation fusion")
         # translation fusion with cupy: flatfield + gains applied on the GPU to
         # raw chunks (identical values, no CPU float passes; issue #97)
         device_correction = bool(opts.get("device_correction", True))
@@ -705,6 +707,7 @@ class MultiviewStitcherBackend(StitchBackend):
                         backend,
                         device_correction=device_correction,
                         cache_unit=cache_unit,
+                        x_weights=opts.get("x_weights"),
                     ),
                     level1=grouped,
                     task_groups=task_groups,
@@ -840,6 +843,7 @@ def translation_fuser(
     backend,
     device_correction=True,
     cache_unit="chunk",
+    x_weights=None,
 ):
     """TranslationFuser for the level-0 array prepared by multiview-stitcher's
     prepare_block_fusion (same shape, chunks and block ids)."""
@@ -861,6 +865,7 @@ def translation_fuser(
         backend=backend,
         device_correction=device_correction,
         cache_unit=cache_unit,
+        x_weights=x_weights,
     )
 
 

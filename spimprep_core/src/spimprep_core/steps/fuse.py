@@ -15,6 +15,11 @@ from .register import AFFINES_NPZ, load_affines, tileset
 
 log = logging.getLogger("spimprep")
 
+# optional (tiles, tile columns) array: blending weights along x per tile, on top
+# of the usual ones (translation fusion only), e.g. to prefer the sharper of two
+# overlapping tiles
+X_WEIGHTS_NPY = "x_weights.npy"
+
 
 def fuse(work, out_path, cfg: dict) -> dict:
     work = Path(work)
@@ -36,6 +41,8 @@ def fuse(work, out_path, cfg: dict) -> dict:
         ngff_version=cfg["ome_zarr"].get("ngff_version", "0.4"),
         output_compressor=cfg["ome_zarr"].get("compressor"),
     )
+    if (work / X_WEIGHTS_NPY).exists():
+        fopts["x_weights"] = str(work / X_WEIGHTS_NPY)
     backend = get_backend(cfg["registration"].get("backend", "multiview-stitcher"))
     stats = backend.fuse(tiles, affines, str(out_path), fopts, n_workers(cfg))
     finalize_ome_zarr(out_path, layout.channels, cfg["ome_zarr"])
