@@ -70,4 +70,5 @@ testpaths = ["tests"]
 markers = [
     "slow: longer synthetic end-to-end tests",
     "regression: compare against the Snakemake pipeline (needs real data, opt-in with --regression)",
+    "testdata: real data from Zenodo (set SPIMPREP_TESTDATA, see tests/test_testdata.py)",
 ]
