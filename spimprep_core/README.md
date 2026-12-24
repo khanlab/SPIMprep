@@ -571,6 +571,16 @@ pytest spimprep_core/tests                 # synthetic data, ~2 min
 spimprep_core/tests/regression/run_regression.sh BLAZE_DIR OUT_DIR   # Snakemake vs spimprep run
 ```
 
+`test_testdata.py` runs on two small real datasets
+([doi.org/10.5281/zenodo.25588128](https://doi.org/10.5281/zenodo.25588128)): a
+whole brain with known tile positions, and a crop of raw tiles. They need a
+0.7 GB download and about 4 minutes with 4 CPUs, and are skipped without the data:
+
+```
+python spimprep_core/tests/testdata/fetch.py DATA
+SPIMPREP_TESTDATA=DATA pytest spimprep_core/tests/test_testdata.py
+```
+
 `python -m spimprep_core.testing` writes synthetic Blaze data
 (`synthetic OUT`). It also cuts small subsets of real acquisitions
 (`subset SRC OUT --tiles-x .. --tiles-y .. --z Z0 Z1`; import those with the same

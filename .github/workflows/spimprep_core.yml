@@ -92,6 +92,44 @@ jobs:
         shell: bash
         run: uv run --no-project python -m pytest spimprep_core/tests -q -p no:cacheprovider
 
+  # `spimprep run` on real data from Zenodo (tests/test_testdata.py): a whole
+  # brain with known tile positions, and a crop of raw camera tiles
+  testdata:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      SPIMPREP_TESTDATA: ${{ github.workspace }}/testdata
+    steps:
+      - uses: actions/checkout@v4
+
+      # downloaded again only when the list of files changes
+      - uses: actions/cache@v4
+        with:
+          path: testdata
+          key: spim-testdata-${{ hashFiles('spimprep_core/tests/testdata/fetch.py') }}
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+
+      - name: Download the test data
+        shell: bash
+        run: uv run --no-project python spimprep_core/tests/testdata/fetch.py testdata
+
+      - name: Install (CPU-only torch)
+        shell: bash
+        run: |
+          uv venv
+          uv pip install --index-strategy unsafe-best-match \
+            --extra-index-url https://download.pytorch.org/whl/cpu \
+            "./spimprep_core[test]"
+
+      - name: pytest
+        shell: bash
+        run: >-
+          uv run --no-project python -m pytest spimprep_core/tests/test_testdata.py
+          -v -p no:cacheprovider --durations=0
+
   # spimprep serve + the SPIM QC raw tiles page in headless Chromium, on the
   # synthetic acquisition: connect, folder browser, check, Stitch, events, QC
   # report, Open result, cancel (spimprep_core/tests/e2e/site_e2e.py)
