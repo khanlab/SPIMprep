@@ -258,6 +258,15 @@ def build_parser() -> argparse.ArgumentParser:
     _common(p)
 
     p = sub.add_parser(
+        "even-blur",
+        help="experimental: corrected raw tiles with one z blur, for the fusion "
+        "(sets even_blur.enabled)",
+    )
+    p.add_argument("work")
+    _events_opt(p)
+    _common(p)
+
+    p = sub.add_parser(
         "fuse", help="fuse registered tiles into a multiscale OME-Zarr and/or .ims"
     )
     p.add_argument("work")
@@ -420,6 +429,8 @@ def resolve_config(args) -> dict:
         overrides["intensity_normalization.enabled"] = False
     if getattr(args, "no_flatfield", False):
         overrides["flatfield.enabled"] = False
+    if getattr(args, "command", None) == "even-blur":
+        overrides["even_blur.enabled"] = True
     for expr in args.set:
         k, v = config_mod.parse_set(expr)
         overrides[k] = v
@@ -505,6 +516,8 @@ def _run_command(args) -> int:
         )
     elif args.command == "register":
         pipeline.run_register(args.work, cfg)
+    elif args.command == "even-blur":
+        pipeline.run_even_blur(args.work, cfg)
     elif args.command == "fuse":
         pipeline.run_fuse(args.work, args.output, cfg, formats=args.formats)
     elif args.command == "qc":

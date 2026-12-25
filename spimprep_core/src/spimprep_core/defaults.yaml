@@ -100,6 +100,17 @@ intensity_normalization:
   ridge: 0.05
   mask: union # union or selected
 
+# EXPERIMENTAL: give the whole mosaic one z blur before the fusion. A light sheet
+# widens across each tile, so one side of it is blurrier along z; this is measured
+# from the tiles themselves. Needs the evenblur package and a corrected copy of the
+# raw tiles in WORK (about as large as the tiles). Changes the output intensities and
+# lowers the z resolution where it is best; keep a run without it to compare
+even_blur:
+  enabled: false
+  sharpen: true # end with one sharpening filter along z, the same everywhere
+  workers: auto # processes, about 10 GB each for 2000 planes (auto: at most 24)
+  options: {} # of evenblur.mosaic.MosaicOptions
+
 fusion:
   # auto: translation when every registered affine is a translation (the
   # default registration) and the output has the tile spacing, else

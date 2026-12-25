@@ -292,17 +292,18 @@ class TranslationFuser:
             self.tile_shape[1:], self.spacing, blending_widths
         )
         self.grid = g
-        # (tiles, x) extra blending weights by tile column, or None
+        # (channels, tiles, x) extra blending weights by tile column, or None
         self.x_weights = None
         if x_weights is not None:
             if not isinstance(x_weights, np.ndarray):
                 x_weights = np.load(x_weights)
-            self.x_weights = np.asarray(x_weights, np.float32)
-            if self.x_weights.shape != (self.n_tiles, self.tile_shape[3]):
+            w = np.asarray(x_weights, np.float32)
+            want = (self.tile_shape[0], self.n_tiles, self.tile_shape[3])
+            if w.shape not in (want, want[1:]):
                 raise ValueError(
-                    f"x_weights has shape {self.x_weights.shape}, not "
-                    f"{(self.n_tiles, self.tile_shape[3])}"
+                    f"x_weights has shape {w.shape}, not {want} or {want[1:]}"
                 )
+            self.x_weights = np.broadcast_to(w, want)
         # tile bounding boxes in output voxels (for the block -> tiles lookup)
         d = (self.out_origin - self.t - self.origins) / self.spacing  # p = J + d
         n = np.asarray(self.tile_shape[1:])
@@ -462,7 +463,7 @@ class TranslationFuser:
             W = (Hs[0] @ B.reshape(_N_SUPPORT, -1)).reshape(v.shape)
             w = _cosine(W.astype(xp.float32), xp)
             if self.x_weights is not None:
-                wx = self.x_weights[i, lo[2] : hi[2]]
+                wx = self.x_weights[c, i, lo[2] : hi[2]]
                 w *= xp.asarray(_lerp(wx, np.float32(frac[2]), 0, np))
             box = tuple(slice(a, b + 1) for a, b in zip(jlo, jhi))
             parts.append((box, v, w))

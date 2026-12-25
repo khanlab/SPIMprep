@@ -10,6 +10,7 @@ WORK/
                          flatfield.write_corrected
   affines.npz            registration affines (tile_<i>, 4x4 world zyx)
   tilegains.npz          per-tile intensity gains
+  even_blur/             corrected raw tiles, only with even_blur.enabled
   measurementInfo.txt    copy of the source's acquisition settings, if any
   qc/                    import.json, channelscores.json, registration.json,
                          tilegains.json, fusionstats.json, timings.json,
@@ -55,6 +56,7 @@ from .io import omezarr
 from .io import remote
 from .io.measurement_info import MEASUREMENT_INFO, warn_fallback
 from .layout import TileLayout
+from .steps import even_blur as even_blur_step
 from .steps import flatfield as flatfield_step
 from .steps.fuse import fuse as fuse_step
 from .steps.import_tiles import import_tiles
@@ -236,6 +238,15 @@ def run_register(work, cfg: dict, pre=None):
         work, "register"
     ):
         return register_step(work, cfg, pre=pre)
+
+
+def run_even_blur(work, cfg: dict):
+    """Experimental (even_blur.enabled): corrected raw tiles for the fusion."""
+    _prepare(cfg, work)
+    with events.step("even_blur"), provenance.step(work, "even_blur", cfg), timed_step(
+        work, "even_blur"
+    ):
+        return even_blur_step.even_blur(work, cfg)
 
 
 FORMATS = ("ome_zarr", "imaris")
@@ -487,6 +498,8 @@ def run_all(
     of the same tiles, to fuse again without fitting (see runfiles.Reuse)."""
     from .runfiles import Reuse, RunFiles
 
+    if even_blur_step.enabled(cfg):
+        even_blur_step.check(cfg)  # before anything is read or written
     work = Path(work) if work else default_work_dir(out_path)
     remote_source = remote.is_remote(src_dir)
     if remote_source:
@@ -550,6 +563,8 @@ def run_all(
             ("flatfield", lambda: run_flatfield(work, cfg)),
             ("register", lambda: run_register(work, cfg)),
         ]
+    if even_blur_step.enabled(cfg):
+        steps.append(("even_blur", lambda: run_even_blur(work, cfg)))
     steps.append(("fuse", lambda: run_fuse(work, out_path, cfg, formats)))
     qcfg = cfg.get("qc") or {}
     if qcfg.get("enabled", True):
@@ -575,6 +590,10 @@ def run_all(
     log.info("done in %.0fs: %s", time.time() - t0, timings)
     warn_fallback(TileLayout.load(work).extra.get("positions"))
     if clean_work:
-        for p in ("raw.zarr", flatfield_step.FLATCORR_ZARR):
+        for p in (
+            "raw.zarr",
+            flatfield_step.FLATCORR_ZARR,
+            even_blur_step.EVEN_DIR,
+        ):
             shutil.rmtree(work / p, ignore_errors=True)
     return timings

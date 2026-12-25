@@ -121,10 +121,10 @@ def load_affines(path, n_tiles: int) -> np.ndarray:
     return np.stack([z[f"tile_{i}"] for i in range(n_tiles)])
 
 
-def tileset(work, cfg, layout: TileLayout, gains_npz=None) -> TileSet:
+def tileset(work, cfg, layout: TileLayout, gains_npz=None, raw=None) -> TileSet:
     from ..stitching import gain_scaler
 
-    src = tile_source(work, cfg)
+    src = tile_source(work, cfg, raw=raw)
     darr = src.dask()
     return TileSet(
         data=darr,

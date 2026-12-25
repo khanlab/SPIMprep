@@ -42,3 +42,9 @@ def test_sub_voxel_shift():
     w[1, :8] = 0
     v = fuse(w, shift=4.0)
     assert (v[1:19] == 100).all() and (v[22:31] == 200).all()
+
+
+def test_weights_per_channel():
+    w = np.ones((2, 20), np.float32)
+    w[1, :8] = 0
+    assert np.array_equal(fuse(w), fuse(w[None]))

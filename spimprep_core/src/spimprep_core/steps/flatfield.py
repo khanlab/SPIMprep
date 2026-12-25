@@ -381,15 +381,15 @@ def check_raw_sources(raw) -> None:
     _CHECKED.add(key)
 
 
-def tile_source(work, cfg: dict):
+def tile_source(work, cfg: dict, raw=None):
     """The tiles read by registration, gains, fusion and the QC: raw.zarr with
     the flatfield profiles applied on read, or the written flatcorr.zarr with
     flatfield.write_corrected (raw.zarr as is when flatfield correction is off
-    or has not been fitted)."""
+    or has not been fitted). raw: raw tiles to read instead of the imported ones."""
     from ..tiles import Correction, TileSource
 
     work = Path(work)
-    raw = raw_path(work)
+    raw = raw_path(work) if raw is None else Path(raw)
     check_raw_sources(raw)
     if not cfg["flatfield"].get("enabled", True):
         return TileSource(str(raw))
