@@ -1,0 +1,13 @@
+[Unit]
+Description=Check the SPIMprep drop folder once
+Wants=network-online.target
+After=network-online.target
+RequiresMountsFor=/srv/microscopy/inbox /srv/microscopy/results
+
+[Service]
+Type=oneshot
+User=spimprep
+WorkingDirectory=/srv/microscopy
+EnvironmentFile=-/etc/spimprep/watch.env
+ExecStart=/opt/spimprep/bin/spimprep watch /etc/spimprep/watch.yaml --once
+TimeoutStartSec=30min
