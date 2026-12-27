@@ -64,7 +64,7 @@ class RunFiles:
     written since this object was made are saved: a work directory used before
     may hold files of another run. folder None: nothing is saved."""
 
-    def __init__(self, work, folder, cfg: dict):
+    def __init__(self, work, folder, cfg: dict, *, resume=False):
         self.work = Path(work)
         self.enabled = folder is not None and bool(cfg.get("save_run_files", True))
         if folder is not None:
@@ -73,7 +73,9 @@ class RunFiles:
         self._first = True
         config_mod.save(cfg, work)
         # the file system's own clock (it can differ from this computer's)
-        self._since = (self.work / config_mod.WORK_CONFIG).stat().st_mtime_ns
+        # A resumed watch job owns a unique work directory. Keep the files
+        # of the steps that finished before this process started as well.
+        self._since = 0 if resume else (self.work / config_mod.WORK_CONFIG).stat().st_mtime_ns
 
     def _copy(self) -> None:
         if self._first and self.partial.exists():

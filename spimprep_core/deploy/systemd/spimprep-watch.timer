@@ -1,0 +1,10 @@
+[Unit]
+Description=Poll for complete SPIMprep acquisitions after boot
+
+[Timer]
+OnBootSec=1min
+OnUnitInactiveSec=1min
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

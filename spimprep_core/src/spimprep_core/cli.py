@@ -204,6 +204,14 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--version", action="version", version=f"spimprep {__version__}")
     sub = ap.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
+    p = sub.add_parser("watch", help="process complete Blaze folders from a shared inbox")
+    p.add_argument("settings", help="watch YAML file")
+    p.add_argument("--once", action="store_true", help="poll once for use with a timer")
+    p.add_argument("--retry", metavar="NAME", help="retry one failed scan and exit")
+    p.add_argument("--job", nargs=2, help=argparse.SUPPRESS)
+    p.add_argument("-v", "--verbose", action="store_true")
+    p.add_argument("-q", "--quiet", action="store_true")
+
     p = sub.add_parser("run", help="whole pipeline: import, flatfield, register, fuse")
     p.add_argument("input", help="folder with the Blaze OME-TIFF files")
     p.add_argument("output", help="output: sample.ome.zarr and/or sample.ims")
@@ -458,6 +466,10 @@ def main(argv=None) -> int:
 
     if args.command == "update":
         return update.run_update(check_only=args.check, dry_run=args.dry_run)
+    if args.command == "watch":
+        from . import watch
+
+        return watch.run(args)
     update.notice()
     if args.command == "serve":
         from . import serve

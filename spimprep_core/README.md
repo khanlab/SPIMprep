@@ -519,6 +519,104 @@ cfg = config.load(overrides={"import.channels": ["Abeta", "PI"], "workers": 8})
 pipeline.run_all("blaze_folder", "sample.ome.zarr", cfg)
 ```
 
+## Watch a Blaze drop folder
+
+On Linux or macOS, install `rsync` and create separate inbox and output
+directories. Give each acquisition a unique folder, for example
+`inbox/Mouse01/`, with `measurementInfo.txt` and all its tile stacks.
+Keep finished inputs unchanged. The worker needs read access to the
+inbox and its own writable scratch and output directories.
+
+Save this as `watch.yaml`. Relative paths start at the YAML file.
+
+```yaml
+inbox: inbox
+output: results
+scratch: scratch
+channels: [Abeta, CD31, Iba1]  # in C00, C01, C02 order
+formats: [ome_zarr]            # and/or imaris
+backend: local
+stable_seconds: 300
+poll_seconds: 30
+# marker: READY
+# webhook_env: SPIMPREP_SLACK_URL
+```
+
+Run `spimprep watch watch.yaml` continuously, or schedule
+`spimprep watch watch.yaml --once` with the [Linux startup timer](deploy/systemd/README.md).
+Each poll remembers file sizes and modification times for the next poll.
+A marker written last by the acquisition software replaces the stability
+wait. Either way, the watcher checks the full tile grid, channels and
+stack dimensions before starting `spimprep run`'s pipeline.
+
+For Slurm, set `backend: slurm` and supply site options as a list, e.g.
+`sbatch: [--cpus-per-task=8, --mem=32G, --time=02:00:00]`. Size these for
+your data. The worker needs the same Python environment, YAML and shared
+paths as the submitter. Verify cross-host `flock` and atomic directory
+rename on the share. The worker checks estimated free space on local
+scratch and the output share before processing. Estimates depend on
+compression and do not reserve space.
+
+For `Mouse01`, see `results/.spimprep/Mouse01/`:
+
+- `status.json` records the state, missing stacks, job ID, version and timings.
+- `events.ndjson` uses the same progress events as `spimprep run --events`.
+- `notification.json` holds the latest completion or failure message. Set
+  the named webhook variable on the controller and worker for Slack delivery.
+  The link assumes the same filesystem paths on the reading computer.
+
+A worker copies into a hidden directory with `rsync`, writes `COMPLETE` last
+and renames the directory to `results/Mouse01/`. Interrupted transfers
+get two more attempts after 30 and 60 seconds. `done` means the files are
+available. Read `QC.html` for image quality.
+
+After fixing a failure, run `spimprep watch watch.yaml --retry Mouse01`.
+A new poll detects interrupted workers. A retry can reuse completed steps
+when the input, settings and version match and the original scratch files
+are still accessible. A different node may start afresh. Successful jobs
+remove their scratch directory unless `keep_scratch: true` is set.
+Never reuse a published folder name.
+
+The controller checks queued jobs with `sacct`. An unknown outcome leaves
+the job queued. If submission stopped before the job ID was saved, check
+Slurm for `spim-<token>` using the token in the status file. Only after
+confirming no job is pending or running, stop polling, set that scan's
+status to `failed`, and retry.
+
+### Try a real acquisition locally
+
+In an empty directory with the YAML above, set `stable_seconds: 2` and
+append the following settings for the small overlaps in the
+[public mouse brain crop](https://doi.org/10.5281/zenodo.25588129).
+
+```yaml
+pipeline:
+  workers: 2
+  flatfield: {device: cpu}
+  registration:
+    registration_binning: {z: 1, y: 1, x: 1}
+    n_parallel_pairwise_regs: 2
+  fusion: {n_workers: 2}
+```
+
+Download the two archives named below from that record. In the same
+environment as `spimprep`, run
+
+```sh
+mkdir inbox results
+unzip -q spim-crop-3um_tiles.zip
+mv spim-crop-3um_tiles/tiles inbox/Crop
+unzip -q spim-crop-3um.ozx -d ref.zarr
+spimprep watch watch.yaml --once
+sleep 3
+spimprep watch watch.yaml --once
+test -f results/Crop/COMPLETE
+python -m spimprep_core.compare ref.zarr results/Crop/image.ome.zarr --slab-mb 48
+```
+
+Check the shape, voxel spacing, origin and per-channel correlation, then
+open `results/Crop/QC.html`. Another poll should skip the completed scan.
+
 ## Stitching backends
 
 Registration and fusion go through `spimprep_core.stitching.StitchBackend`. A

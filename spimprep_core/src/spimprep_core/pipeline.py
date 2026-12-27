@@ -482,9 +482,16 @@ def run_all(
     clean_work: bool = False,
     formats=None,
     reuse=None,
+    *,
+    completed=None,
+    before_step=None,
 ):
     """The whole pipeline. reuse: the <output>_spimprep folder of an earlier run
-    of the same tiles, to fuse again without fitting (see runfiles.Reuse)."""
+    of the same tiles, to fuse again without fitting (see runfiles.Reuse).
+    For watch jobs only, completed holds timings from this exact work directory
+    after matching the input and settings. before_step(name, timings) lets the
+    watcher checkpoint without maintaining a separate list of pipeline steps.
+    """
     from .runfiles import Reuse, RunFiles
 
     work = Path(work) if work else default_work_dir(out_path)
@@ -497,12 +504,12 @@ def run_all(
     if remote.is_remote(out_path):
         files = RunFiles(work, None, cfg)  # they stay in WORK
     else:
-        files = RunFiles(work, run_files_dir(out_path), cfg)
+        files = RunFiles(work, run_files_dir(out_path), cfg, resume=bool(completed))
     if saved is not None:
         saved.load_into(work)
     t0 = time.time()
-    timings = {}
-    if not remote_source:
+    timings = dict(completed or {})
+    if not remote_source and not timings:
         (work / TIMINGS_JSON).unlink(missing_ok=True)  # a fresh run
     from .steps import overlap
 
@@ -539,7 +546,9 @@ def run_all(
             ),
             # the models are fitted during the import (apply: on read)
             ("flatfield", lambda: run_flatfield(work, cfg, fit=False)),
-            ("register", lambda: run_register(work, cfg, pre=state.pop("pre"))),
+            # On resume the fitted profiles are on disk, but the in-memory
+            # pairwise results are gone. Registration recomputes them.
+            ("register", lambda: run_register(work, cfg, pre=state.pop("pre", None))),
             # before fusion forks its workers: the pairwise registrations ran
             # in this process (dask threads), leaving freed heap behind
             ("release memory", release_memory),
@@ -563,6 +572,11 @@ def run_all(
         steps.append(("qc", lambda: run_qc(work, report, cfg, title=title)))
     try:
         for name, fn in steps:
+            if name in timings:
+                log.info("resuming: keeping finished %s", name)
+                continue
+            if before_step is not None:
+                before_step(name, timings)
             ts = time.time()
             log.info("=== %s", name)
             fn()
